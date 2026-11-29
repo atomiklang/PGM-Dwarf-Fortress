@@ -36,6 +36,8 @@
 #include "df/unit.h"
 #include "df/job.h"
 #include "df/job_type.h"
+#include "df/activity_entry.h"
+#include "df/unit_action.h"
 #include "df/plotinfost.h"
 #include "df/viewport_spatter_flag.h"
 
@@ -1043,26 +1045,46 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
     std::map<work_key,pgm_motion::pose> next;
     auto *w=df::global::world;auto *p=df::global::plotinfo;
     if(is_enabled && work_enabled && w && p && !(df::global::pause_state && *df::global::pause_state)) {
+        const int fc=int(w->frame_counter);
         for(auto *u:w->units.active) {
-            if(!u || u->race!=p->race_id || !Units::isAlive(u))continue;
+            if(!u || !Units::isAlive(u))continue;
+            const work_key key{u->pos.x,u->pos.y,u->pos.z};
+            // v24 : attaque (toutes créatures, ennemis compris)
+            bool attaque=false;int dir_att=1;
+            for(auto *a:u->actions) if(a && a->type==df::unit_action_type::Attack){
+                attaque=true;
+                if(auto *t=df::unit::find(a->data.attack.target_unit_id)) dir_att = t->pos.x < u->pos.x ? -1 : 1;
+                break; }
+            if(attaque){ next[key]=pgm_motion::attacking(double((fc+u->id*5)%18)/18,dir_att); continue; }
+            if(u->race!=p->race_id)continue;
+            const bool immobile = !u->path.dest.isValid() || u->path.dest==u->pos;
             auto *j=u->job.current_job;
-            // DF does not set flags.working for dig/fell jobs: treat the dwarf as working when it
-            // stands next to (or on) the job site, same or adjacent z, and is not fetching items.
-            if(!j || j->flags.bits.suspend || j->flags.bits.fetching)continue;
-            if(std::abs(int(u->pos.x)-int(j->pos.x))>1 || std::abs(int(u->pos.y)-int(j->pos.y))>1 ||
-               std::abs(int(u->pos.z)-int(j->pos.z))>1)continue;
-            if(u->path.dest.isValid() && !(u->path.dest==u->pos))continue;
-            switch(j->job_type) {
-                case df::job_type::Dig:case df::job_type::DigChannel:
-                case df::job_type::CarveUpwardStaircase:case df::job_type::CarveDownwardStaircase:
-                case df::job_type::CarveUpDownStaircase:case df::job_type::FellTree:
-                case df::job_type::ConstructBuilding:case df::job_type::DestroyBuilding:break;
-                default:continue;
+            if(j && !j->flags.bits.suspend && !j->flags.bits.fetching && immobile &&
+               std::abs(int(u->pos.x)-int(j->pos.x))<=1 && std::abs(int(u->pos.y)-int(j->pos.y))<=1 &&
+               std::abs(int(u->pos.z)-int(j->pos.z))<=1) {
+                const int dir = j->pos.x < u->pos.x ? -1 : 1;
+                switch(j->job_type) {
+                    case df::job_type::Dig:case df::job_type::DigChannel:
+                    case df::job_type::CarveUpwardStaircase:case df::job_type::CarveDownwardStaircase:
+                    case df::job_type::CarveUpDownStaircase:case df::job_type::FellTree:
+                    case df::job_type::ConstructBuilding:case df::job_type::DestroyBuilding:{
+                        const int period = j->job_type==df::job_type::FellTree ? 50 :
+                            (j->job_type==df::job_type::ConstructBuilding || j->job_type==df::job_type::DestroyBuilding) ? 40 : 60;
+                        next[key]=pgm_motion::working(double((fc+u->id*7)%period)/period,false,dir); continue; }
+                    default:
+                        if(j->flags.bits.working){ next[key]=pgm_motion::crafting(double((fc+u->id*7)%70)/70,dir); continue; }
+                }
             }
-            const int period = j->job_type==df::job_type::FellTree ? 50 :
-                (j->job_type==df::job_type::ConstructBuilding || j->job_type==df::job_type::DestroyBuilding) ? 40 : 60;
-            const int dir = j->pos.x < u->pos.x ? -1 : 1;
-            next[{u->pos.x,u->pos.y,u->pos.z}]=pgm_motion::working(double((w->frame_counter+u->id*7)%period)/period,false,dir);
+            if(!immobile)continue;
+            // v24 : entraînement / conversation (activités)
+            int geste=0; // 1 entraînement, 2 conversation
+            for(int32_t id:u->activities){ auto *e=df::activity_entry::find(id); if(!e)continue;
+                if(e->type==df::activity_entry_type::TrainingSession||e->type==df::activity_entry_type::IndividualSkillDrill){geste=1;break;}
+                if(e->type==df::activity_entry_type::Conversation||e->type==df::activity_entry_type::Socialize){geste=2;} }
+            if(!geste && !u->social_activities.empty()) geste=2;
+            if(geste==1){ next[key]=pgm_motion::hopping(double((fc+u->id*3)%30)/30); continue; }
+            if(geste==2){ next[key]=pgm_motion::chatting(double((fc+u->id*11)%90)/90); continue; }
+            if(!j){ next[key]=pgm_motion::idle(double((fc+u->id*13)%160)/160); }
         }
     }
     {std::lock_guard<std::mutex> lock(work_mutex);work_poses.swap(next);}
