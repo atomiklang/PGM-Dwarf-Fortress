@@ -14,6 +14,7 @@ import core
 import pack
 import navigation_bridge
 import animations_installer
+import english
 
 ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 
@@ -21,7 +22,8 @@ ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 class App:
     def __init__(self, window):
         self.window = window
-        window.title('PGM — Installation and updates')
+        self.english = core.edition(ROOT) == 'en'
+        window.title('PGM — English edition — Installation and updates' if self.english else 'PGM — Installation and updates')
         window.geometry('900x750')
         window.minsize(860, 700)
         self.events = queue.Queue()
@@ -30,7 +32,7 @@ class App:
         self.downloaded = None
         self.buttons = []
         self.system = platform.system()
-        self.windows_available = (ROOT / 'traduction-windows/installer.py').is_file()
+        self.windows_available = not self.english and (ROOT / 'traduction-windows/installer.py').is_file()
         self.experimental = tk.BooleanVar(value=False)
         self.navigation_experimental = tk.BooleanVar(value=False)
         self.navigation_window = None
@@ -47,16 +49,20 @@ class App:
         self.row(box, 'DFHack folder (optional if detected)', self.hack)
         self.row(box, 'Workshop content/975370 folder (optional if detected)', self.workshop)
         self.row(box, 'Local mods folder (optional if detected)', self.mods)
-        note = ('Native Linux: install the French translation or restore the original files.'
+        note = ('English edition: installs the modpack presets and keeps PGM quests, DFHack tools and the game in English. '
+                'It contains no translation files. For the French translation, use the French installer instead.'
+                if self.english else
+                'Native Linux: install the French translation or restore the original files.'
                 if self.system == 'Linux' else
                 ('Windows: modpack setup and optional experimental PGM French translation (tested under Proton; native Windows gameplay unverified).'
                  if self.windows_available else 'Windows: modpack setup available. PGM French translation is not included in this build.'))
         ttk.Label(box, text=note, wraplength=700).pack(anchor='w', pady=10)
         actions = ttk.Frame(box)
         actions.pack(fill='x')
-        for label, action in [('Check files', self.check), ('Install / update', self.install),
-                              ('Remove translation', self.uninstall)]:
-            self.button(actions, label, lambda f=action: self.run(f), linux=True)
+        if not self.english:
+            for label, action in [('Check files', self.check), ('Install / update', self.install),
+                                  ('Remove translation', self.uninstall)]:
+                self.button(actions, label, lambda f=action: self.run(f), linux=True)
         if self.system == 'Windows' and self.windows_available:
             ttk.Checkbutton(box, text='Enable experimental Windows French translation (tested under Proton; native Windows gameplay unverified)', variable=self.experimental).pack(anchor='w')
             win_actions = ttk.Frame(box)
@@ -65,7 +71,7 @@ class App:
                 self.button(win_actions, label, lambda f=action: self.run(f))
         presets = ttk.Frame(box)
         presets.pack(fill='x', pady=(8, 0))
-        self.button(presets, 'Install modpack presets', lambda: self.run(self.presets))
+        self.button(presets, 'Install modpack presets (English)' if self.english else 'Install modpack presets', lambda: self.run(self.presets))
         self.button(presets, 'Restore previous presets', lambda: self.run(self.restore_presets))
         extras = ttk.Frame(box)
         extras.pack(fill='x', pady=8)
@@ -82,6 +88,8 @@ class App:
         self.button(bottom, 'World map navigation…', self.navigation_dialog)
         self.button(bottom, 'Animations & speed…', self.animations_dialog)
         window.protocol('WM_DELETE_WINDOW', self.close)
+        if self.english:
+            self.log('English edition: choose "Install modpack presets (English)". The game, quests and tools stay in English.')
         self.log('Close the game before making changes. Modified local files are protected.\n'
                  'To update: download and open the new installer, select your game folder, then choose Install / update.\n'
                  'Steam updates Workshop mods. This installer manages the additional files.\n')
@@ -205,6 +213,8 @@ class App:
                                      core.game_closed,self.selected_navigation_experimental)
 
     def engine(self):
+        if self.english:
+            raise ValueError('The English edition does not include the French translation.')
         if self.system != 'Linux':
             raise ValueError('Native Windows translation still needs validation.')
         if not self.selected_game:
@@ -312,10 +322,17 @@ class App:
         game = self.checked_game()
         if not (game / 'dfhack-config').is_dir():
             raise ValueError('Launch the game with DFHack once, then close it.')
-        return pack.install(game, ROOT / 'presets/mod-manager.json')
+        result = pack.install(game, ROOT / 'presets/mod-manager.json')
+        if self.english:
+            result += '\n' + english.install(game)
+        return result
 
     def restore_presets(self):
-        return pack.restore(self.checked_game())
+        game = self.checked_game()
+        result = pack.restore(game)
+        if self.english:
+            result += '\n' + english.restore(game)
+        return result
 
     def updates(self):
         self.asset = None
@@ -368,13 +385,17 @@ if __name__ == '__main__':
     app = App(root)
     if '--smoke-test' in sys.argv:
         root.update()
-        assert len(app.buttons) == (14 if app.system == "Windows" and app.windows_available else 11)
+        if app.english:
+            assert len(app.buttons) == 8
+            assert not (ROOT / 'traduction-linux').exists() and not (ROOT / 'traduction-windows').exists()
+        else:
+            assert len(app.buttons) == (14 if app.system == "Windows" and app.windows_available else 11)
         assert app.output.winfo_exists()
         app.navigation_dialog();root.update()
         assert app.navigation_window.winfo_exists()
         assert not app.navigation_experimental.get()
         assert (ROOT / 'presets/mod-manager.json').is_file()
-        if app.system == 'Linux':
+        if app.system == 'Linux' and not app.english:
             assert len(core.linux_engine(ROOT).read_manifest()) == 7
         if app.system == 'Windows' and app.windows_available:
             assert callable(core.windows_engine(ROOT).install)

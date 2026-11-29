@@ -33,6 +33,7 @@ function start_test()
  if dfhack.run_command('load','pgm-motion')~=0 then prior_smooth=nil;qerror('Cannot load experimental movement.') end
  if prior_smooth.enabled then dfhack.run_command('disable','smooth-movement') end
  if dfhack.run_command('enable','pgm-motion')~=0 then restore_smooth();qerror('Cannot enable experimental movement.') end
+ dfhack.run_command('pgm-motion','work','on')   -- v24 : gestes (combat, entraînement, conversation, atelier, repos)
  motion_started=true
  local ok,err=pcall(dfhack.run_script,'pgm-fluidity','on')
  if not ok then stop_test();qerror(tostring(err)) end

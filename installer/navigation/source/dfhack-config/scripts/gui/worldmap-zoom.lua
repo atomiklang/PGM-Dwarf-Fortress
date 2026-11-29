@@ -7,8 +7,8 @@ local context = require('worldmap-zoom.context')
 local input = require('worldmap-zoom.input')
 local Gesture = require('worldmap-zoom.gesture')
 local ui = require('worldmap-zoom.ui')
--- PGM v26 : suit la langue choisie par F12 (traducfr), sauf si le joueur a appuyé sur L dans le zoom
-preferred_language=preferred_language_manuel or ((os.getenv('TRADUCFR_EN') == '1' or rawget(_G, 'PGM_WINDOWS_FR') == false) and 'en' or 'fr')
+-- PGM v26 : suit la langue choisie par F12 (tradfr), sauf si le joueur a appuyé sur L dans le zoom
+preferred_language=preferred_language_manuel or ((os.getenv('TRADFR_EN') == '1' or rawget(_G, 'PGM_WINDOWS_FR') == false) and 'en' or 'fr')
 local ok_backend,backend = pcall(require,'plugins.worldmap-zoom-render')
 if not ok_backend or type(backend.prepare)~='function' then
     qerror(ui.dftext('missing',preferred_language))

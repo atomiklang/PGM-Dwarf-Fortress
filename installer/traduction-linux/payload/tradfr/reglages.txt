@@ -1,4 +1,4 @@
-# Reglages traducfr (v3.7)
+# Reglages tradfr (v3.7)
 # Compteur FPS : position en cases (0,0 = coin en haut a gauche), couleurs 0-15 (15 = blanc, 0 = noir)
 fps_deplacer=1
 fps_x=0

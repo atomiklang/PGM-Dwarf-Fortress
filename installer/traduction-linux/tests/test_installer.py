@@ -51,14 +51,14 @@ class InstallerSecurityTests(unittest.TestCase):
         installer.install(self.game, None)
         installer.restore(self.game, state)
         self.assertEqual((self.game / 'dfhack-config/init/dfhack.init').read_bytes(), original)
-        self.assertFalse((self.game / 'libdfhooks_traducfr.so').exists())
+        self.assertFalse((self.game / 'libdfhooks_tradfr.so').exists())
 
     def test_backup_traversal_is_rejected_before_restoring(self):
         state = self.installed_state()
         state['backup'] = '../../outside'
         with self.assertRaises(ValueError):
             installer.restore(self.game, state)
-        self.assertTrue((self.game / 'libdfhooks_traducfr.so').exists())
+        self.assertTrue((self.game / 'libdfhooks_tradfr.so').exists())
 
     def test_state_cannot_delete_an_unmanaged_file(self):
         state = self.installed_state()
@@ -81,11 +81,11 @@ class InstallerSecurityTests(unittest.TestCase):
 
     def test_user_edits_prevent_partial_restore(self):
         state = self.installed_state()
-        target = self.game / 'traducfr/reglages.txt'
+        target = self.game / 'tradfr/reglages.txt'
         target.write_bytes(target.read_bytes() + b'personal=1\n')
         with self.assertRaises(ValueError):
             installer.restore(self.game, state)
-        self.assertTrue((self.game / 'libdfhooks_traducfr.so').exists())
+        self.assertTrue((self.game / 'libdfhooks_tradfr.so').exists())
 
     def test_internal_symlink_is_rejected(self):
         (self.game / 'alias').symlink_to(self.game / 'hack', target_is_directory=True)
@@ -109,7 +109,7 @@ class InstallerSecurityTests(unittest.TestCase):
         finally:
             installer.atomic_write = real_write
         self.assertEqual((self.game / 'dfhack-config/init/dfhack.init').read_bytes(), original)
-        self.assertFalse((self.game / 'libdfhooks_traducfr.so').exists())
+        self.assertFalse((self.game / 'libdfhooks_tradfr.so').exists())
 
     def test_state_cannot_restore_privileged_file_mode(self):
         state = self.installed_state()

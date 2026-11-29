@@ -1,6 +1,6 @@
 -- PGM Windows: typed DFHack access; no hard-coded C++ vector offsets.
 --@ module = true
-local translator=reqscript('traducfr-dfhack')
+local translator=reqscript('tradfr-dfhack')
 snapshots=snapshots or {}
 current=current
 started=started or false

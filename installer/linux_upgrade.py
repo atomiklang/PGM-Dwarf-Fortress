@@ -26,6 +26,14 @@ def install(engine, game, dfhack):
             backup=engine.checked_target(game,engine.STATE_DIR+'/backups/'+state['backup']+'/'+name)
             if engine.digest(backup.read_bytes())!=record['original']:
                 raise ValueError('Original backup damaged: '+name)
+    if any('traducfr' in name for name in state['files']):
+        # Ancien nom « traducfr » : on restaure l'état d'origine puis on installe « tradfr ».
+        engine.restore(game,state)
+        for old in ('traducfr','.pgm-linux-install/migration.json'):
+            p=game/old
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+        return engine.install(game,dfhack) or 'Translation renamed to tradfr and updated.'
     if not set(plan).issubset(state['files']):
         raise ValueError('Unknown migration scope.')
     if all(previous[name]==data for name,data in plan.items()):

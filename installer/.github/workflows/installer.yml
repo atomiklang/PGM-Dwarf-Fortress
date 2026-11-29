@@ -39,6 +39,10 @@ jobs:
         run: python build.py
       - name: Package and verify executable
         run: python package_build.py
+      - name: Build English edition (no translation files)
+        run: python build.py --english
+      - name: Package and verify English edition
+        run: python package_build.py --english
       - uses: actions/upload-artifact@v4
         with:
           name: PGM-Installer-${{ runner.os }}

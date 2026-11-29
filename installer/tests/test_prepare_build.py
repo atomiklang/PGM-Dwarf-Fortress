@@ -27,7 +27,7 @@ class Preparation(unittest.TestCase):
         with self.assertRaises(ValueError):prepare.verify_bundle(self.build)
     def test_corrupt_payload_does_not_touch_previous_build(self):
         (self.build/'presets').mkdir();p=self.build/'presets/mod-manager.json';p.write_text('keep me')
-        (self.candidate/'payload/libdfhooks_traducfr.so').write_bytes(b'changed')
+        (self.candidate/'payload/libdfhooks_tradfr.so').write_bytes(b'changed')
         with self.assertRaises(ValueError):self.run_prepare()
         self.assertEqual(p.read_text(),'keep me')
     def test_mismatched_startup_proof_rejected(self):

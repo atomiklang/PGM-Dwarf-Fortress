@@ -11,14 +11,14 @@ class Tests(unittest.TestCase):
     with self.assertRaises(ValueError):m.check(game,payload,manifest,lambda:False)
     (game/'dffr').mkdir()
     with self.assertRaises(ValueError):m.check(game,payload,manifest,lambda:True)
-    (game/'dffr').rmdir();(game/'traducfr').mkdir();(game/'traducfr/dictionnaire.csv').write_bytes(b'original')
+    (game/'dffr').rmdir();(game/'tradfr').mkdir();(game/'tradfr/dictionnaire.csv').write_bytes(b'original')
     m.install(game,payload,manifest,lambda:True);self.assertEqual((game/'dfhooks.dll').read_bytes(),b'loader')
     installed=(game/'dfhooks_pgm.dll').read_bytes();(game/'dfhooks_pgm.dll').write_bytes(b'edited')
     with self.assertRaises(ValueError):m.uninstall(game,lambda:True)
-    (game/'dfhooks_pgm.dll').write_bytes(installed);m.uninstall(game,lambda:True);self.assertEqual((game/'traducfr/dictionnaire.csv').read_bytes(),b'original');self.assertFalse((game/'dfhooks_pgm.dll').exists())
+    (game/'dfhooks_pgm.dll').write_bytes(installed);m.uninstall(game,lambda:True);self.assertEqual((game/'tradfr/dictionnaire.csv').read_bytes(),b'original');self.assertFalse((game/'dfhooks_pgm.dll').exists())
     calls=[True]*3+[False]
     with self.assertRaises(ValueError):m.install(game,payload,manifest,lambda:calls.pop(0) if calls else False)
-    self.assertEqual((game/'traducfr/dictionnaire.csv').read_bytes(),b'original');self.assertFalse((game/m.STATE).exists())
+    self.assertEqual((game/'tradfr/dictionnaire.csv').read_bytes(),b'original');self.assertFalse((game/m.STATE).exists())
     with self.assertRaises(ValueError):m.safe(game,'../outside')
    finally:m.EXE,m.LOADER=old
 if __name__=='__main__':unittest.main()

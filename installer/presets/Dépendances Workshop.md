@@ -57,7 +57,7 @@ Les modules vanilla sont fournis par le jeu. L’ordre de chargement est dans mo
 | SoundSense Originals (`soundsense_original`) | 2 | Normal, PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2997006603) |
 | Earthen interface (UI) (`deon_earthen_ui`) | 110 | Normal, PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3620781652) |
 | Alt Work Detail Icons (`alternate_work_icons`) | 2 | Normal, PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3778509760) |
-| PGM [EN/FR] (`traducfr`) | 100 | Normal, PGM Full | À résoudre |
+| PGM [EN/FR] (`tradfr`) | 100 | Normal, PGM Full | À résoudre |
 | Skilled Animals & Megabeasts (`Skilled_Animals_&_Megabeasts`) | 6 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3444553321) |
 | SA&M - Fantastic Fantasy Fortress (`SA&M_FFF`) | 3 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3447233752) |
 | Vanilla Sun Elves Expanded Playable (`Vanilla_Sun_Elves_Playable`) | 9679 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2919940183) |
@@ -66,5 +66,4 @@ Les modules vanilla sont fournis par le jeu. L’ordre de chargement est dans mo
 | Vanilla Drow Expanded Playable (`Vanilla_Drow`) | 579 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2923379473) |
 | Vanilla Mountain Orc Expanded (`Vanilla_Mountain_Orc`) | 1002 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2925807863) |
 | Better Vampires (`better_vampires`) | 1 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2915655286) |
-| Bourbon's March of Wrath (`march_of_wrath`) | 2200 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2901789546) |
 | Meteorite (`meteorite`) | 1 | PGM Full | [Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=2904185514) |

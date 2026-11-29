@@ -1,14 +1,14 @@
--- traducfr-dfhack : traduit l'interface de DFHack avec le dictionnaire de traducfr.
+-- tradfr-dfhack : traduit l'interface de DFHack avec le dictionnaire de tradfr.
 -- Projet d'Atomiklang avec Claude. Lance automatiquement par dfhack-config/init/dfhack.init.
--- Principe : le texte exact affiche par DFHack est cherche dans traducfr/dictionnaire.csv ;
--- s'il est connu, la traduction est affichee, sinon l'anglais reste. F12 (hook traducfr) = FR/EN.
+-- Principe : le texte exact affiche par DFHack est cherche dans tradfr/dictionnaire.csv ;
+-- s'il est connu, la traduction est affichee, sinon l'anglais reste. F12 (hook tradfr) = FR/EN.
 --@ module = true
 
 local gui = require('gui')
 local WrappedLabel = require('gui.widgets.labels.wrapped_label')
 local dialogs = require('gui.dialogs')
 
-local CHEMIN = dfhack.getDFPath() .. '/traducfr/dictionnaire.csv'
+local CHEMIN = dfhack.getDFPath() .. '/tradfr/dictionnaire.csv'
 
 dico = dico or {}
 local cache_traductions, nb_cache = {}, 0
@@ -42,7 +42,7 @@ end
 local function charger()
     local f=io.open(CHEMIN,'rb')
     if not f then
-        dfhack.printerr('traducfr-dfhack : dictionnaire introuvable ('..CHEMIN..')')
+        dfhack.printerr('tradfr-dfhack : dictionnaire introuvable ('..CHEMIN..')')
         return 0
     end
     local d,n,parts,bytes,in_quotes={},0,{},0,false
@@ -71,7 +71,7 @@ local function charger()
 end
 
 local function actif()
-    return rawget(_G, 'PGM_WINDOWS_FR') ~= false
+    return os.getenv('TRADFR_EN') ~= '1'
 end
 
 -- textes avec un nombre (notifications DFHack) : motif anglais -> fonction qui ‚crit le fran‡ais
@@ -240,6 +240,70 @@ local function texte_menu(s)
     end
 end
 
+
+-- PGM v36 : infobulle de Detailed Weather (lignes assembl‚es : plante, herbe, neige, temp‚rature, air, vent)
+local DW_ETIQ = { edi = 'comest.', cook = 'cuisine', brew = 'brassage', color = 'teinture', mill = 'moulin', msafe = 'msafe',
+                  flux = 'fondant', fuel = 'combust.', eco = 'industrie' }
+local DW_ETAT = { ['in leaf'] = 'en feuilles', ['leaves turning'] = 'feuilles qui roussissent', ['bare'] = 'sans feuilles', ['in flower'] = 'en fleurs' }
+local DW_HERBE = { lush = 'luxuriante', thick = '‚paisse', thin = 'clairsem‚e', sparse = 'rare' }
+local DW_NEIGE = { ['deep snow'] = 'neige ‚paisse', snow = 'neige', ['a dusting of snow'] = 'fine couche de neige' }
+local DW_AIR = { ['very humid'] = 'trŠs humide', humid = 'humide', average = 'moyen', dry = 'sec', ['very dry'] = 'trŠs sec' }
+local DW_VENT = { light = 'l‚ger', breezy = 'mod‚r‚', strong = 'fort', gale = 'violent' }
+local DW_DIR = { north = 'nord', south = 'sud', east = 'est', west = 'ouest' }
+local function dw_mot(s) return dico[s] or s end
+local function dw_meteo_partie(p)
+    if p == 'calm' then return 'calme' end
+    local force, dirs, reste = p:match('^(%a+) wind from the ([%a%-]+)(.*)$')
+    if force and DW_VENT[force] then
+        local d = dirs:gsub('%a+', function(x) return DW_DIR[x] or x end)
+        local de = (d:find('^est') or d:find('^ouest')) and " de l'" or ' du '
+        return 'vent ' .. DW_VENT[force] .. de .. d .. (reste:gsub('%(forced%)', '(forc‚)'))
+    end
+    local brume = p:match('^(.-) fog$')
+    if brume then return 'brouillard ' .. dw_mot(brume) end
+    return p
+end
+function traduire_detailed_weather(s)
+    -- temp‚rature
+    local t = s:match('^(%-?%d+) C$')
+    if t then return t .. ' \248C' end
+    t = s:match('^(%-?%d+) C, ice$')
+    if t then return t .. ' \248C, glace' end
+    -- air (+ m‚t‚o aprŠs ® ; ¯)
+    local air, pct, suite = s:match('^air ([%a ]-) %((%d+%%[^)]*)%)(.*)$')
+    if air and DW_AIR[air] then
+        local parts = {}
+        for p in suite:gmatch(';%s*([^;]+)') do parts[#parts + 1] = dw_meteo_partie(p) end
+        return 'air ' .. DW_AIR[air] .. ' (' .. pct:gsub(', forced', ', forc‚') .. ')' .. (#parts > 0 and ('; ' .. table.concat(parts, '; ')) or '')
+    end
+    -- herbe
+    local herbe, qte, n = s:match('^(.-), (%a+) %((%d+)/100%)$')
+    if herbe and DW_HERBE[qte] then return dw_mot(herbe) .. ', ' .. DW_HERBE[qte] .. ' (' .. n .. '/100)' end
+    -- neige
+    local neige, nn = s:match('^(.-) %((%d+)/255%)$')
+    if neige and DW_NEIGE[neige] then return DW_NEIGE[neige] .. ' (' .. nn .. '/255)' end
+    -- plante : ® nom [etiq] [etiq] genre: ‚tat, ‚tat ¯
+    local gauche, droite = s:match('^(.-): (.+)$')
+    if gauche and (droite:find('^in ') or droite:find('^with ') or droite:find('^bare') or droite:find('^leaves turning')) then
+        local etiqs = {}
+        local nom = gauche:gsub('%s*%[(%w+)%]', function(e) etiqs[#etiqs + 1] = '[' .. (DW_ETIQ[e] or e) .. ']'; return '' end)
+        local genre = nom:match(' (sapling)$') or nom:match(' (shrub)$')
+        nom = nom:gsub(' sapling$', ''):gsub(' shrub$', '')
+        if nom:match(' tree tree$') then nom = nom:gsub(' tree$', '') end
+        nom = nom:gsub('^(.-) tree$', function(base) return dico[base .. ' tree'] and (base .. ' tree') or (base .. ' tree') end)
+        local fr = dico[nom] or dico[nom:gsub(' tree$', '')] or nom
+        if genre == 'sapling' then fr = fr .. ' (jeune plant)' end
+        local etats = {}
+        for e0 in droite:gmatch('[^,]+') do
+            local e = (e0:gsub('^%s+', ''))
+            local avec = e:match('^with (.+)$')
+            etats[#etats + 1] = DW_ETAT[e] or (avec and ('avec ' .. dw_mot(avec))) or e
+        end
+        return fr .. (#etiqs > 0 and (' ' .. table.concat(etiqs, ' ')) or '') .. ' : ' .. table.concat(etats, ', ')
+    end
+    return nil
+end
+
 local function traduire_sans_cache(s)
     if type(s) ~= 'string' or s == '' or not actif() then return s end
     local t = dico[s]
@@ -254,6 +318,14 @@ local function traduire_sans_cache(s)
         end
     end
     if s == ' to ' then return ' … ' end
+    local rang = s:match('^Position in line: (%d+)$')
+    if rang then return 'Place dans la file : ' .. rang end
+    local cause = s:match('^Suspended because: (.+)$')
+    if cause then return 'Suspendu : ' .. (dico[cause] or cause) end
+    if s:find(': ', 1, true) or s:find(' C', 1, true) or s:find('/10', 1, true) or s:find('/255', 1, true) or s:sub(1, 4) == 'air ' then
+        local dw = traduire_detailed_weather(s)
+        if dw then return dw end
+    end
     local avant, milieu, apres = s:match('^(%s*)(.-)(%s*)$')
     if milieu and milieu ~= '' then
         t = dico[milieu]
@@ -265,6 +337,26 @@ local function traduire_sans_cache(s)
     return s
 end
 
+-- PGM v31 : releve des textes DFHack/mods restes en anglais -> tradfr/manquants-dfhack.txt (cumulatif)
+local releve_vus,releve_n,releve_f,releve_valeurs={},0,nil,nil
+function releve(tag,s)
+    if type(s)~='string' or #s<3 or #s>2000 or releve_n>=20000 or releve_vus[s] then return end
+    releve_vus[s]=true
+    if s:find('[\128-\255]') or not s:find('%a%a%a') then return end
+    if not releve_valeurs then
+        releve_valeurs={}
+        for _,v in pairs(dico) do releve_valeurs[v]=true end
+    end
+    if releve_valeurs[s] then return end
+    if not releve_f then
+        local f=io.open('tradfr/manquants-dfhack.txt','a')
+        if not f then releve_n=20000 return end
+        f:setvbuf('line'); f:write('# --- partie du '..os.date('%Y-%m-%d %H:%M')..'\n'); releve_f=f
+    end
+    releve_n=releve_n+1
+    releve_f:write('['..tag..'] '..s:gsub('[\r\n]+',' | ')..'\n')
+end
+
 -- Cache repeated labels and misses; cap dynamic dates, names and counters.
 function traduire(s)
     if type(s) ~= 'string' or s == '' or not actif() then return s end
@@ -274,6 +366,7 @@ function traduire(s)
     if result == s and s:find('\n', 1, true) then
         result = s:gsub('[^\r\n]+', traduire_sans_cache)
     end
+    if result == s then releve('dfhack', s) end
     if #s <= 1024 then
         if nb_cache >= CACHE_MAX then cache_traductions, nb_cache = {}, 0 end
         cache_traductions[s] = result
@@ -304,7 +397,7 @@ end
 -- Translate prompt text before DialogWindow computes the label width.
 for _, name in ipairs({'showMessage', 'showYesNoPrompt', 'showInputPrompt', 'showListPrompt'}) do
     if type(dialogs[name]) == 'function' then
-        local key = '__traducfr_' .. name
+        local key = '__tradfr_' .. name
         if not dialogs[key] then dialogs[key] = dialogs[name] end
         local original = dialogs[key]
         dialogs[name] = function(title, text, ...)
@@ -318,12 +411,12 @@ local function installer_notifications()
     local ok, module = pcall(reqscript, 'gui/notify')
     if not ok or not module or not module.NotifyOverlay then return end
     local class = module.NotifyOverlay
-    if class.__traducfr_onupdate then return end
-    class.__traducfr_onupdate = class.overlay_onupdate
+    if class.__tradfr_onupdate then return end
+    class.__tradfr_onupdate = class.overlay_onupdate
     class.overlay_onupdate = function(self, ...)
         local list = self.subviews and self.subviews.list
-        if list and not list.__traducfr_setChoices then
-            list.__traducfr_setChoices = list.setChoices
+        if list and not list.__tradfr_setChoices then
+            list.__tradfr_setChoices = list.setChoices
             list.setChoices = function(view, choices, ...)
                 local translated = choices
                 if type(choices) == 'table' and actif() then
@@ -337,38 +430,38 @@ local function installer_notifications()
                         else translated[i] = choice end
                     end
                 end
-                return view.__traducfr_setChoices(view, translated, ...)
+                return view.__tradfr_setChoices(view, translated, ...)
             end
         end
-        return class.__traducfr_onupdate(self, ...)
+        return class.__tradfr_onupdate(self, ...)
     end
 end
 
 local n = charger()
 
 -- 1. Tout texte dessine par DFHack passe par Painter:string
-if not gui.Painter.__traducfr_string then
-    gui.Painter.__traducfr_string = gui.Painter.string
+if not gui.Painter.__tradfr_string then
+    gui.Painter.__tradfr_string = gui.Painter.string
 end
-local string_origine = gui.Painter.__traducfr_string
+local string_origine = gui.Painter.__tradfr_string
 gui.Painter.string = function(self, text, ...)
     return string_origine(self, traduire(text), ...)
 end
 
 -- Les cadres rendent leur titre sans passer par Painter:string.
-if not gui.__traducfr_paint_frame then
-    gui.__traducfr_paint_frame = gui.paint_frame
+if not gui.__tradfr_paint_frame then
+    gui.__tradfr_paint_frame = gui.paint_frame
 end
-local cadre_origine = gui.__traducfr_paint_frame
+local cadre_origine = gui.__tradfr_paint_frame
 gui.paint_frame = function(dc, rect, style, titre, ...)
     return cadre_origine(dc, rect, style, traduire(titre), ...)
 end
 
 -- 2. Les textes longs (aides, infobulles) sont traduits AVANT d'etre coupes en lignes
-if not WrappedLabel.__traducfr_wrap then
-    WrappedLabel.__traducfr_wrap = WrappedLabel.getWrappedText
+if not WrappedLabel.__tradfr_wrap then
+    WrappedLabel.__tradfr_wrap = WrappedLabel.getWrappedText
 end
-local wrap_origine = WrappedLabel.__traducfr_wrap
+local wrap_origine = WrappedLabel.__tradfr_wrap
 WrappedLabel.getWrappedText = function(self, width)
     local source = self.text_to_wrap
     if not source or width <= 0 or not actif() then return wrap_origine(self, width) end
@@ -387,17 +480,17 @@ WrappedLabel.getWrappedText = function(self, width)
 end
 
 if not dfhack_flags or not dfhack_flags.module then
-    print(('traducfr-dfhack : %d traductions chargees pour DFHack'):format(n))
+    print(('tradfr-dfhack : %d traductions chargees pour DFHack'):format(n))
 end
 
 -- Active mod scripts can become available after the world-loaded overlay scan.
-dfhack.onStateChange.traducfr_overlays = function(code)
+dfhack.onStateChange.tradfr_overlays = function(code)
     if code ~= SC_MAP_LOADED then return end
     installer_notifications()
     if not dfhack.world.isFortressMode()
-            or not dfhack.findScript('traducfr-quetes') then return end
+            or not dfhack.findScript('tradfr-quetes') then return end
     local overlay = require('plugins.overlay')
-    if not overlay.get_state().db['traducfr-quetes.quetes'] then overlay.rescan() end
+    if not overlay.get_state().db['tradfr-quetes.quetes'] then overlay.rescan() end
 end
 
 installer_notifications()
@@ -516,7 +609,7 @@ if type(dfhack.run_script_with_env)=='function' then
     end
 end
 
--- PGM v30 : aide DFHack en francais (traducfr/aide_dfhack.txt, cp850).
+-- PGM v30 : aide DFHack en francais (tradfr/aide_dfhack.txt, cp850).
 -- Format : "@@ nom" puis "court: resume" puis l'aide complete. Outil absent -> aide anglaise intacte.
 local AIDE_FR=nil
 local AIDE_DONNEES=[==[
@@ -560,6 +653,100 @@ court: Voir ou r‚gler les pr‚f‚rences d'une cr‚ature.
 court: RŠgle les comp‚tences d'une cr‚ature.
 @@ autobutcher
 court: Abat automatiquement le b‚tail en surplus.
+autobutcher
+===========
+
+tiquettes : fort | auto | fps | animals
+
+Commande : "autobutcher"
+
+  Abat tout seul le b‚tail en trop.
+
+L'outil compte vos animaux par sexe et par ƒge, et envoie … l'abattoir ceux qui d‚passent vos seuils. Pour une fenˆtre de r‚glage, voir gui/autobutcher. Des r‚glages courants se lancent d'office dans gui/control-panel, onglet ® Automatisation ¯ -> ® Au d‚part ¯.
+
+Ne sont jamais abattus automatiquement les animaux :
+
+* non apprivois‚s ;
+
+* qui ont un nom ou un surnom ;
+
+* en cage, seulement si la cage est dans une zone (pour prot‚ger les zoos) ;
+
+* attach‚s ;
+
+* dress‚s pour la guerre ou la chasse ;
+
+* femelles pleines ou qui couvent des oeufs f‚cond‚s.
+
+Les moins utiles … l'‚levage partent en premier :
+
+* ceux qui ne se reproduiront pas (pas attir‚s par l'autre sexe, ou castr‚s) avant les autres ;
+
+* les animaux … demi dress‚s avant ceux tout … fait domestiqu‚s ;
+
+* les adultes les plus vieux avant les plus jeunes ;
+
+* les petits les plus jeunes avant ceux presque adultes.
+
+Seuils par d‚faut : 2 petits mƒles, 4 petites femelles, 2 mƒles adultes et 4 femelles adultes. Gardez plus d'un animal par cat‚gorie pour ˆtre s–r d'avoir des naissances (certains animaux ne s'int‚ressent pas … l'autre sexe).
+
+
+Utilisation
+-----------
+
+"enable autobutcher"
+   Lance l'abattage selon les seuils de chaque espŠce.
+
+"autobutcher [list]"
+   Affiche l'‚tat, les r‚glages et la liste suivie. C'est la commande par d‚faut.
+
+"autobutcher autowatch"
+   Ajoute d'office … la liste toute nouvelle espŠce (achet‚e, apprivois‚e, venue avec des migrants), avec les seuils par d‚faut. Actif par d‚faut.
+
+"autobutcher noautowatch"
+   N'ajoute plus les nouvelles espŠces d'office.
+
+"autobutcher target <pf> <pm> <af> <am> all|new|<espŠce> [<espŠce> ...]"
+   RŠgle les seuils : pf = petites femelles, pm = petits mƒles, af = femelles adultes, am = mƒles adultes. Avec "all", s'applique … toute la liste (mˆme aux espŠces non suivies) et devient le r‚glage par d‚faut. Avec "new", change seulement le r‚glage par d‚faut des futures espŠces. Sinon, rŠgle (ou ajoute) les espŠces list‚es.
+
+"autobutcher watch all|<espŠce> [<espŠce> ...]"
+   Suit ces espŠces (ajout‚es avec les seuils par d‚faut si besoin). "all" r‚active toutes les espŠces de la liste.
+
+"autobutcher unwatch all|<espŠce> [<espŠce> ...]"
+   Arrˆte de suivre ces espŠces, en gardant leurs seuils.
+
+"autobutcher forget all|<espŠce> [<espŠce> ...]"
+   Arrˆte de les suivre et oublie leurs seuils.
+
+"autobutcher now"
+   Applique tout de suite les r‚glages, mˆme si l'outil n'est pas activ‚.
+
+"autobutcher list_export"
+   Affiche les commandes pour recopier vos r‚glages dans une autre forteresse.
+
+Pour voir toutes les espŠces (toutes ne s'apprivoisent pas) :
+
+   devel/query --table df.global.world.raws.creatures.all --search ^creature_id --maxdepth 1
+
+Note : r‚glages et liste sont enregistr‚s avec la partie. Pour les copier ailleurs, lancez depuis un terminal dans le dossier du jeu "dfhack-run autobutcher list_export > autobutcher.txt", puis, dans l'autre partie, "script autobutcher.txt" dans gui/launcher.
+
+
+Exemples
+--------
+
+Dindons : au plus 7 petits (4 femelles, 3 mƒles) et 3 adultes (2 femelles, 1 mƒle). Quand les petits grandissent, les adultes les plus vieux sont abattus ; les petits en trop partent en commen‡ant par les plus jeunes :
+
+   autobutcher target 4 3 2 1 BIRD_TURKEY
+
+Des seuils utiles pour chiens, chats, oies (oeufs, cuir, os), alpagas, moutons et lamas (laine) et cochons (lait, viande). Tout autre animal apprivois‚ sans nom est abattu dŠs son arriv‚e :
+
+   enable autobutcher
+   autobutcher target 2 2 2 2 DOG
+   autobutcher target 1 1 2 2 CAT
+   autobutcher target 10 10 14 2 BIRD_GOOSE
+   autobutcher target 2 2 4 2 ALPACA SHEEP LLAMA
+   autobutcher target 5 5 6 2 PIG
+   autobutcher target 0 0 0 0 new
 @@ autocheese
 court: Lance la fabrication de fromage selon le lait en stock.
 @@ autochop
@@ -698,8 +885,294 @@ Activez tailor si :
 Vous pouvez activer les deux : r‚glez quelques types dans "autoclothing" (par exemple des robes pour presque tout le monde) et laissez tailor g‚rer le reste.
 @@ autodump
 court: Rassemble ou d‚truit les objets marqu‚s … jeter.
+autodump
+========
+
+tiquettes : fort | armok | fps | items
+
+Commande : "autodump"
+
+  Rassemble ou d‚truit d'un coup les objets marqu‚s ® … jeter ¯.
+
+Commande : "autodump-destroy-here"
+
+  D‚truit les objets ® … jeter ¯ sous le curseur clavier.
+
+Commande : "autodump-destroy-item"
+
+  D‚truit l'objet s‚lectionn‚.
+
+Raccourci : [Ctrl][K] en mode forteresse
+
+Cet outil d‚place instantan‚ment tous les objets autoris‚s marqu‚s ® … jeter ¯ sur la case du curseur clavier. Ensuite, la marque ® … jeter ¯ est retir‚e et l'objet devient interdit, comme aprŠs un jet normal. Pour une version avec fenˆtre, voir gui/autodump.
+
+Le curseur peut ˆtre sur une case de sol ou dans le vide. Dans le vide, les objets deviennent des projectiles et tombent. On ne peut pas jeter d'objets dans un mur.
+
+
+Utilisation
+-----------
+
+   autodump [<options>]
+   autodump-destroy-here
+   autodump-destroy-item
+
+"autodump-destroy-here" revient … "autodump destroy-here" ; il sert surtout de raccourci clavier.
+
+"autodump-destroy-item" marque l'objet affich‚ pour destruction. On peut l'annuler en relan‡ant la commande avant de reprendre le jeu, ou avec "autodump undestroy".
+
+
+Options
+-------
+
+"destroy"
+   D‚truit au lieu de jeter. Pas besoin de curseur. Les objets port‚s par une cr‚ature (‚quip‚s ou dans un contenant port‚) sont ignor‚s ; un contenant d‚truit l'est avec tout son contenu.
+
+"destroy-here"
+   D‚truit les objets ® … jeter ¯ sous le curseur.
+
+"undestroy"
+   Annule les destructions en attente ("destroy", "destroy-here" ou "autodump-destroy-item"). Ne marche que tant que le jeu est en pause : dŠs qu'il repart, les objets peuvent d‚j… avoir disparu.
+
+"visible"
+   Ne traite que les objets visibles.
+
+"hidden"
+   Ne traite que les objets cach‚s.
+
+"forbidden"
+   Ne traite que les objets interdits (par d‚faut : seulement les autoris‚s).
+
+
+Exemples
+--------
+
+"autodump"
+   T‚l‚porte au curseur les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy"
+   D‚truit tous les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy forbidden"
+   D‚truit les objets interdits marqu‚s ® … jeter ¯, sans toucher aux autoris‚s.
+
+"autodump-destroy-here"
+   D‚truit les objets autoris‚s ® … jeter ¯ de la case s‚lectionn‚e.
+
+"autodump-destroy-item"
+   D‚truit l'objet affich‚, ou annule sa destruction en attente.
+
+"autodump undestroy"
+   Annule toutes les destructions en attente.
+@@ autodump-destroy-here
+autodump
+========
+
+tiquettes : fort | armok | fps | items
+
+Commande : "autodump"
+
+  Rassemble ou d‚truit d'un coup les objets marqu‚s ® … jeter ¯.
+
+Commande : "autodump-destroy-here"
+
+  D‚truit les objets ® … jeter ¯ sous le curseur clavier.
+
+Commande : "autodump-destroy-item"
+
+  D‚truit l'objet s‚lectionn‚.
+
+Raccourci : [Ctrl][K] en mode forteresse
+
+Cet outil d‚place instantan‚ment tous les objets autoris‚s marqu‚s ® … jeter ¯ sur la case du curseur clavier. Ensuite, la marque ® … jeter ¯ est retir‚e et l'objet devient interdit, comme aprŠs un jet normal. Pour une version avec fenˆtre, voir gui/autodump.
+
+Le curseur peut ˆtre sur une case de sol ou dans le vide. Dans le vide, les objets deviennent des projectiles et tombent. On ne peut pas jeter d'objets dans un mur.
+
+
+Utilisation
+-----------
+
+   autodump [<options>]
+   autodump-destroy-here
+   autodump-destroy-item
+
+"autodump-destroy-here" revient … "autodump destroy-here" ; il sert surtout de raccourci clavier.
+
+"autodump-destroy-item" marque l'objet affich‚ pour destruction. On peut l'annuler en relan‡ant la commande avant de reprendre le jeu, ou avec "autodump undestroy".
+
+
+Options
+-------
+
+"destroy"
+   D‚truit au lieu de jeter. Pas besoin de curseur. Les objets port‚s par une cr‚ature (‚quip‚s ou dans un contenant port‚) sont ignor‚s ; un contenant d‚truit l'est avec tout son contenu.
+
+"destroy-here"
+   D‚truit les objets ® … jeter ¯ sous le curseur.
+
+"undestroy"
+   Annule les destructions en attente ("destroy", "destroy-here" ou "autodump-destroy-item"). Ne marche que tant que le jeu est en pause : dŠs qu'il repart, les objets peuvent d‚j… avoir disparu.
+
+"visible"
+   Ne traite que les objets visibles.
+
+"hidden"
+   Ne traite que les objets cach‚s.
+
+"forbidden"
+   Ne traite que les objets interdits (par d‚faut : seulement les autoris‚s).
+
+
+Exemples
+--------
+
+"autodump"
+   T‚l‚porte au curseur les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy"
+   D‚truit tous les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy forbidden"
+   D‚truit les objets interdits marqu‚s ® … jeter ¯, sans toucher aux autoris‚s.
+
+"autodump-destroy-here"
+   D‚truit les objets autoris‚s ® … jeter ¯ de la case s‚lectionn‚e.
+
+"autodump-destroy-item"
+   D‚truit l'objet affich‚, ou annule sa destruction en attente.
+
+"autodump undestroy"
+   Annule toutes les destructions en attente.
+@@ autodump-destroy-item
+autodump
+========
+
+tiquettes : fort | armok | fps | items
+
+Commande : "autodump"
+
+  Rassemble ou d‚truit d'un coup les objets marqu‚s ® … jeter ¯.
+
+Commande : "autodump-destroy-here"
+
+  D‚truit les objets ® … jeter ¯ sous le curseur clavier.
+
+Commande : "autodump-destroy-item"
+
+  D‚truit l'objet s‚lectionn‚.
+
+Raccourci : [Ctrl][K] en mode forteresse
+
+Cet outil d‚place instantan‚ment tous les objets autoris‚s marqu‚s ® … jeter ¯ sur la case du curseur clavier. Ensuite, la marque ® … jeter ¯ est retir‚e et l'objet devient interdit, comme aprŠs un jet normal. Pour une version avec fenˆtre, voir gui/autodump.
+
+Le curseur peut ˆtre sur une case de sol ou dans le vide. Dans le vide, les objets deviennent des projectiles et tombent. On ne peut pas jeter d'objets dans un mur.
+
+
+Utilisation
+-----------
+
+   autodump [<options>]
+   autodump-destroy-here
+   autodump-destroy-item
+
+"autodump-destroy-here" revient … "autodump destroy-here" ; il sert surtout de raccourci clavier.
+
+"autodump-destroy-item" marque l'objet affich‚ pour destruction. On peut l'annuler en relan‡ant la commande avant de reprendre le jeu, ou avec "autodump undestroy".
+
+
+Options
+-------
+
+"destroy"
+   D‚truit au lieu de jeter. Pas besoin de curseur. Les objets port‚s par une cr‚ature (‚quip‚s ou dans un contenant port‚) sont ignor‚s ; un contenant d‚truit l'est avec tout son contenu.
+
+"destroy-here"
+   D‚truit les objets ® … jeter ¯ sous le curseur.
+
+"undestroy"
+   Annule les destructions en attente ("destroy", "destroy-here" ou "autodump-destroy-item"). Ne marche que tant que le jeu est en pause : dŠs qu'il repart, les objets peuvent d‚j… avoir disparu.
+
+"visible"
+   Ne traite que les objets visibles.
+
+"hidden"
+   Ne traite que les objets cach‚s.
+
+"forbidden"
+   Ne traite que les objets interdits (par d‚faut : seulement les autoris‚s).
+
+
+Exemples
+--------
+
+"autodump"
+   T‚l‚porte au curseur les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy"
+   D‚truit tous les objets autoris‚s marqu‚s ® … jeter ¯.
+
+"autodump destroy forbidden"
+   D‚truit les objets interdits marqu‚s ® … jeter ¯, sans toucher aux autoris‚s.
+
+"autodump-destroy-here"
+   D‚truit les objets autoris‚s ® … jeter ¯ de la case s‚lectionn‚e.
+
+"autodump-destroy-item"
+   D‚truit l'objet affich‚, ou annule sa destruction en attente.
+
+"autodump undestroy"
+   Annule toutes les destructions en attente.
 @@ autofarm
 court: Choisit automatiquement les cultures des champs.
+autofarm
+========
+
+tiquettes : fort | auto | plants
+
+Commande : "autofarm"
+
+  Choisit automatiquement les cultures de vos champs.
+
+V‚rifie r‚guliŠrement vos stocks de plantes et attribue les cultures … vos parcelles selon ce qui manque (… condition d'avoir les graines). Le seuil vis‚ pour chaque culture est r‚glable.
+
+Les champs … cheval sur plusieurs biomes sont bien g‚r‚s : toute culture qui pousse dans au moins un des biomes du champ peut y ˆtre attribu‚e.
+
+Une parcelle peut ˆtre exclue d'autofarm grƒce aux boutons de sa fiche. Cette fiche donne aussi accŠs … gui/autofarm, une fenˆtre pratique pour r‚gler les seuils et activer ou couper autofarm.
+
+
+Utilisation
+-----------
+
+"enable autofarm"
+   Active l'outil : il gŠre d‚sormais les cultures.
+
+"autofarm runonce"
+   Met … jour toutes les parcelles une seule fois, sans activer l'outil.
+
+"autofarm status"
+   Affiche l'‚tat de l'outil et les seuils d‚finis.
+
+"autofarm default <nombre>"
+   RŠgle le seuil par d‚faut.
+
+"autofarm threshold <nombre> <type> [<type> ...]"
+   RŠgle le seuil de certaines plantes.
+
+Pour connaŒtre les identifiants des cultures de votre monde, lancez : "getplants -f"
+
+Certaines plantes donnent des produits utiles (fruits, feuilles, bulbes...) quand on les transforme ou les cueille. Ces produits comptent normalement avec la plante elle-mˆme, mais vous pouvez fixer un seuil pour un produit pr‚cis avec la forme "<plante>:<produit>". Une plante est cultiv‚e tant que son stock total, ou l'un de ses produits suivis, reste sous son seuil.
+
+
+Exemples
+--------
+
+"autofarm default 30"
+   Seuil par d‚faut … 30.
+
+"autofarm threshold 150 MUSHROOM_HELMET_PLUMP GRASS_TAIL_PIG"
+   Seuil … 150 pour les champignons casqu‚s et les queues de cochon.
+
+"autofarm threshold 30 BUSH_QUARRY:LEAVES"
+   Garde au moins 30 feuilles de buisson de carriŠre : on cultive ce buisson jusqu'… en avoir assez … transformer.
 @@ autofish
 court: GŠre la pˆche selon le stock de poisson.
 @@ autolabor
@@ -846,6 +1319,134 @@ court: Donne une personnalit‚ id‚ale … un nain.
 court: Termine instantan‚ment les constructions.
 @@ buildingplan
 court: Planifie des bƒtiments, avec ou sans mat‚riaux.
+buildingplan
+============
+
+tiquettes : fort | design | productivity | buildings
+
+Commande : "buildingplan"
+
+  Placer des bƒtiments, avec ou sans les mat‚riaux.
+
+Buildingplan vous laisse placer meubles, constructions et bƒtiments mˆme si les mat‚riaux manquent. Vous dessinez votre forteresse tranquillement, et la fabrication des objets viendra plus tard.
+
+Il remplace le placement du jeu : choisissez un bƒtiment dans le menu Construire comme d'habitude, puis buildingplan prend le relais pour le poser. S'il manque des mat‚riaux, le bƒtiment est cr‚‚ en attente. Buildingplan cherche r‚guliŠrement les objets qui conviennent et les r‚serve pour lui ; quand tout est l…, le chantier reprend et un nain vient construire. Les bƒtiments en attente de buildingplan portent une horloge (un "P" en mode ASCII), au lieu du "x" des bƒtiments suspendus pour une autre raison. Si suspendmanager tourne, c'est lui qui relance le chantier quand c'est sans danger.
+
+Pour choisir quels objets servent, buildingplan propose des filtres de qualit‚ et de mat‚riau (voir plus bas) : pratique pour des salles d'une seule couleur.
+
+Si seule la r‚sistance … la chaleur compte, r‚glez le bƒtiment sur ® r‚siste au feu ¯ ou ® r‚siste au magma ¯ au moment de le placer. Id‚al pour les pompes et vannes prŠs du magma.
+
+Buildingplan marche aussi avec gui/quickfort, qui pose un plan entier d'un coup : mˆme trŠs grand, il sera construit au fil de la production. Les filtres r‚gl‚s avant restent appliqu‚s aux bƒtiments du plan.
+
+Astuce : cr‚ez des ordres de travail pour garder toujours quelques blocs, portes, lits... en stock. Vous placez autant de bƒtiments que vous voulez, et ils se construisent au fil de la production, sans grands stocks.
+
+Pour placer un bƒtiment sans buildingplan, appuyez sur "Alt""M" ou cliquez sur le bouton de r‚duction en haut … droite du panneau. Pour ne plus jamais l'utiliser, coupez l'‚l‚ment "buildingplan.planner" dans gui/control-panel (onglet ® Overlays ¯).
+
+
+Utilisation
+-----------
+
+   buildingplan [status]
+   buildingplan set <r‚glage> (true|false)
+   buildingplan reset
+   buildingplan ignore [<terrier>]
+
+
+Exemples
+--------
+
+"buildingplan"
+   Affiche les r‚glages, les bƒtiments en attente et les mat‚riaux qu'ils attendent.
+
+"buildingplan set boulders false"
+   N'utilise pas de rochers comme ® mat‚riau de construction ¯ : blocs ou b–ches (si permises) … la place.
+
+"buildingplan reset"
+   Remet r‚glages et filtres par d‚faut, sans toucher aux bƒtiments d‚j… en attente.
+
+"buildingplan ignore [<terrier>]"
+   N'utilise pas les objets de ce terrier. Sans terrier (ou s'il n'existe pas), tous les objets redeviennent utilisables.
+
+
+R‚glages g‚n‚raux
+-----------------
+
+Ces r‚glages d‚cident quels objets peuvent servir de ® mat‚riau de construction ¯ :
+
+"blocks", "boulders", "logs", "bars" (par d‚faut : oui, oui, oui, non)
+   Autorise blocs, rochers, b–ches ou barres.
+
+"reconstruct" (par d‚faut : oui)
+   Permet de construire sur une construction existante (un mur sur un sol construit, comme dans le jeu). Gˆnant quand on bouche les trous d'un grand sol : coupez-le pour ne pas construire deux fois au mˆme endroit. Mˆme coup‚, vous pouvez construire par-dessus en s‚lectionnant une seule case.
+
+Ces r‚glages sont enregistr‚s avec la forteresse : une fois suffit.
+
+Si vous partez toujours avec des blocs, vous pouvez lancer d'office ces deux commandes (onglet ® Automation ¯, sous-onglet ® Autostart ¯) pour n'utiliser que des blocs :
+
+   buildingplan set boulders false
+   buildingplan set logs false
+
+
+Placer un bƒtiment
+------------------
+
+AprŠs avoir choisi un bƒtiment dans le menu Construire, le panneau de buildingplan s'affiche par-dessus celui du jeu.
+
+Le plus souvent, rien … r‚gler : clic gauche pour placer, clic droit pour sortir. Ce qui manque de mat‚riaux est mis en attente et construit plus tard ; c'est le mat‚riau disponible le plus proche qui est choisi.
+
+Pour les constructions, il y a quelques options en plus : ® Zone creuse ¯, type d'escalier en haut et en bas d'une cage d'escalier... Les cases qui ne conviennent pas sont simplement saut‚es : pour couvrir une zone de sol, s‚lectionnez-la en entier, les murs et bƒtiments existants seront ignor‚s.
+
+Certains bƒtiments ont leurs propres options : ® Nombre d'armes ¯ des piŠges, ® Grav‚es seules ¯ pour les stŠles...
+
+Pour que vos bƒtiments soient faits au plus vite, activez ® Urgent ¯ (touche "n") : leurs chantiers passent avant le travail habituel des nains. L'option reste active jusqu'… ce que vous la coupiez.
+
+
+Filtres de qualit‚ et de mat‚riau
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pour imposer des objets pr‚cis, cliquez sur ® n'importe quel mat‚riel ¯ … c“t‚ du nom de l'objet (ou s‚lectionnez-le avec "q"/"Q" puis "f").
+
+Vous pouvez exiger des objets d‚cor‚s et r‚gler la ® Qualit‚ ¯ en tirant les bouts du curseur. Blocs, rochers, b–ches et barres n'ont pas de qualit‚. La liste des mat‚riaux montre combien d'objets conviennent.
+
+Cliquez sur des mat‚riaux pour n'autoriser qu'eux, ou sur les types … gauche pour autoriser une famille entiŠre. Choisir un mat‚riau … 0 ne pose aucun problŠme : buildingplan attendra qu'il existe.
+
+Jusqu'… 10 filtres peuvent ˆtre gard‚s en favoris ("Ctrl""f") : clic sur une case vide pour enregistrer, clic sur une case pleine pour r‚appliquer, "[x]" pour vider, Maj+clic pour renommer.
+
+
+Choisir les objets un par un
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pour choisir vous-mˆme les objets, cliquez sur ® Choisir objets ¯ (touche "z") avant de placer : ® · la main ¯ vous les demande … chaque fois ; l'autre mode reprend le dernier choix. La liste est tri‚e par ® R‚cents ¯, ou par nom ou quantit‚ (touche "R").
+
+Clic sur un objet (ou "Entr‚e") : la quantit‚ maximale. Ctrl+clic ajoute un objet, Ctrl+Maj+clic en retire un.
+
+Quand c'est bon, cliquez sur le gros bouton vert (ou "C"). Pas besoin de tout choisir : le reste sera pris parmi les objets disponibles, ou fabriqu‚s plus tard.
+
+
+Commander ce qui manque
+-----------------------
+
+S'il vous manque des objets, "Ctrl""q" (ou ® Commander ¯) cr‚e un ordre de travail pour fabriquer la quantit‚ manquante, en respectant vos filtres (un lit en bois pour un lit, par exemple).
+
+
+tat d'un bƒtiment en attente
+-----------------------------
+
+Sur la fiche d'un bƒtiment en attente, un panneau montre les objets d‚j… r‚serv‚s et ceux ® En attente de ¯, avec leur place dans la file. Pour un bƒtiment urgent, ® priorit‚ absolue ¯ ("Ctrl""T") le fait passer en tˆte de file.
+
+Pour presser le chantier lui-mˆme une fois commenc‚, utilisez ® Make top priority ¯ de l'outil prioritize.
+
+Chaque type d'objet et de filtre a sa propre file : mˆme en tˆte, un objet peut ˆtre pris par une autre file.
+
+
+Leviers et m‚canismes
+---------------------
+
+Pour relier un levier, buildingplan vous laisse choisir les m‚canismes pos‚s au levier et … la cible, avec des filtres de r‚sistance … la chaleur.
+
+Sur un bƒtiment reli‚, l'onglet ® Afficher les bƒtiments li‚s ¯ propose ® D‚lier ¯ : le lien est d‚fait sans d‚monter la cible. Les m‚canismes restent dans les bƒtiments, sauf si vous les lib‚rez (onglet ® Afficher les objets ¯) : ils sont alors pos‚s au sol, r‚utilisables. Une option libŠre tout de suite les m‚canismes au d‚liage.
+
+Pour un levier reli‚, un bouton ® Pull ¯ apparaŒt aussi : il demande qu'on actionne le levier (en urgence) sans aller jusqu'… lui ; un second clic annule.
 @@ burial
 court: Cr‚e des tombes pour les cercueils sans zone.
 burial
@@ -1104,6 +1705,40 @@ court: Voir ou modifier les relations diplomatiques.
 court: D‚sactive un outil DFHack … effet durable.
 @@ dwarfvet
 court: Permet de soigner les animaux … l'h“pital.
+dwarfvet
+========
+
+tiquettes : fort | gameplay | animals
+
+Commande : "dwarfvet"
+
+  Permet de soigner les animaux … l'h“pital.
+
+Vos dragons ‚lev‚s avec soin deviennent inutiles aprŠs une petite blessure ? Avec dwarfvet, les animaux bless‚s sont soign‚s … l'h“pital. Les nains qui ont le travail ® Soigneur d'animaux ¯ viennent les y soigner. Ce sont les comp‚tences m‚dicales habituelles qui servent (et progressent) ; la comp‚tence de soigneur d'animaux, elle, ne gagne pas d'exp‚rience.
+
+Un animal bless‚ affect‚ … un pƒturage en est retir‚ le temps des soins, puis y revient peu aprŠs sa gu‚rison.
+
+Les animaux attach‚s ou en cage ne sont pas envoy‚s aux soins. Un animal a besoin d'une case de sol libre pour se reposer : votre h“pital doit donc avoir un peu de place au sol.
+
+Vous pouvez activer "dwarfvet" dans gui/control-panel, et le lancer d'office dans chaque nouvelle forteresse dans l'onglet ® Gameplay ¯ -> ® Autostart ¯.
+
+
+Utilisation
+-----------
+
+   enable dwarfvet
+   dwarfvet [status]
+   dwarfvet now
+
+
+Exemples
+--------
+
+"dwarfvet"
+   Indique combien d'animaux sont soign‚s et combien attendent des soins.
+
+"dwarfvet now"
+   Envoie tout de suite les animaux bless‚s sur une case libre d'un h“pital proche, mˆme si l'outil n'est pas activ‚.
 @@ edgescroll
 court: Fait d‚filer la carte quand la souris touche le bord.
 @@ elevate-mental
@@ -1116,6 +1751,61 @@ court: S'installer avec n'importe quelle civilisation.
 court: RŠgle les comp‚tences des nains … l'installation.
 @@ emigration
 court: Les nains stress‚s peuvent quitter la forteresse.
+emigration
+==========
+
+tiquettes : fort | gameplay | units
+
+Commande : "emigration"
+
+  Laisse partir les nains trop stress‚s.
+
+Quand un nain va de plus en plus mal et ne supporte plus votre forteresse, cet outil lui laisse le choix de partir (il quitte la carte).
+
+Plus un nain est stress‚, plus il risque de partir. Il pr‚fŠre partir en bonne compagnie (une caravane naine, par exemple), mais un nain … bout peut partir seul, ou mˆme avec un barde elfe de passage !
+
+La v‚rification a lieu chaque mois. Un nain heureux (stress n‚gatif) ne part jamais.
+
+L'outil propose aussi "nobles", une commande … lancer vous-mˆme qui renvoie les nobles vers les terres qu'ils gouvernent vraiment. Fini les parasites aux exigences absurdes ! Les nobles membres d'une escouade ou d'un poste d'administration de la forteresse ne partent pas : retirez-leur d'abord ces postes. Les nobles ‚lus (les maires, par exemple) peuvent partir, mais sont marqu‚s d'un "*" dans la liste.
+
+
+Utilisation
+-----------
+
+   enable emigration
+   emigration nobles [--list]
+   emigration nobles [<cible>]
+
+
+Exemples
+--------
+
+"emigration nobles"
+   Fait partir le noble s‚lectionn‚ s'il ne gouverne pas votre forteresse. Sans s‚lection, liste tous les nobles qui ne la gouvernent pas.
+
+"emigration nobles --list"
+   Liste tous les nobles qui ne gouvernent pas votre forteresse. Ceux qui ne peuvent pas partir (voir plus haut) ont un "!", les ‚lus un "*".
+
+"emigration nobles --all"
+   Fait partir tous les nobles qui ne gouvernent pas votre forteresse.
+
+"emigration nobles --unit 34534"
+   Fait partir le noble dont l'identifiant est 34534, s'il ne gouverne pas votre forteresse.
+
+
+Options
+-------
+
+Ces options ne servent qu'avec "emigration nobles".
+
+"-l", "--list"
+   Liste les nobles qui ne gouvernent pas votre forteresse.
+
+"-a", "--all"
+   Fait partir tous les nobles qui ne gouvernent pas votre forteresse.
+
+"-u", "--unit <id>"
+   Fait partir le noble de cet identifiant, s'il ne gouverne pas votre forteresse.
 @@ empty-bin
 court: Vide le contenu des contenants par terre.
 @@ enable
@@ -1333,6 +2023,68 @@ court: Met vite les civils … l'abri.
 court: Choisit les confirmations actives.
 @@ gui/control-panel
 court: Configure DFHack et gŠre ses outils actifs.
+gui/control-panel
+=================
+
+tiquettes : dfhack
+
+Commande : "gui/control-panel"
+
+  R‚gler DFHack et g‚rer les outils actifs.
+
+Raccourci : [Ctrl][Maj][E]
+
+Le panneau de contr“le montre et change d'un coup d'oeil les outils DFHack actifs, ceux lanc‚s … chaque nouvelle forteresse, les ajouts d'‚cran (surcouches) et les pr‚f‚rences g‚n‚rales. Il donne aussi accŠs … l'aide de chaque outil et … sa fenˆtre de r‚glage quand elle existe. Les onglets en haut mŠnent aux diff‚rentes parties ; chacun a un filtre de recherche.
+
+Au clavier, "Ctrl""T" et "Ctrl""Y" passent d'un onglet … l'autre.
+
+Avec PGM, vous n'avez rien … r‚gler : les outils utiles sont d‚j… activ‚s dans chaque nouvelle forteresse (voir le chapitre de quˆtes ® Outils PGM ¯). Ce panneau sert si vous voulez en allumer d'autres.
+
+
+Onglets ® Automatisation ¯, ® Corrections de bugs ¯ et ® Jeu ¯
+----------------------------------------------------------------
+
+Ces trois onglets regroupent les trois grandes familles d'outils. Au d‚but, les corrections de bugs suffisent. Quand une partie du jeu devient plus p‚nible qu'amusante, l'onglet ® Automatisation ¯ propose des outils pour s'en charger. L'onglet ® Jeu ¯ contient des outils qui changent le jeu : activez ce qui vous tente.
+
+Chaque onglet a deux sous-onglets, ® Activ‚ ¯ et ® Au d‚part ¯ ("Ctrl""N" et "Ctrl""M" au clavier).
+
+
+Sous-onglet ® Activ‚ ¯
+~~~~~~~~~~~~~~~~~~~~~~
+
+Active ou coupe un outil tout de suite. S‚lectionnez-le pour lire sa description en bas ; "Entr‚e", un double-clic sur son nom ou un clic sur l'interrupteur … gauche l'allume ou l'‚teint.
+
+Avant de charger une forteresse, la liste est presque vide : revenez une fois la forteresse charg‚e.
+
+Un outil activ‚ est enregistr‚ avec la forteresse et se rallume tout seul au prochain chargement.
+
+"Ctrl""H" ou l'ic“ne d'aide ouvre la page d'aide de l'outil dans gui/launcher (o— l'on peut aussi taper des commandes). Si l'outil a une fenˆtre de r‚glage, une roue dent‚e apparaŒt : "Ctrl""G", un clic dessus ou Maj+double-clic sur le nom l'ouvre.
+
+
+Sous-onglet ® Au d‚part ¯
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Mˆme pr‚sentation, mais pour les outils … activer ou lancer d'office au d‚marrage du jeu ou d'une nouvelle forteresse. On y trouve aussi des commandes … lancer une fois en d‚but de partie, comme ban-cooking all.
+
+
+Onglet ® Surcouches ¯
+---------------------
+
+Les surcouches ajoutent des informations et des fonctions aux ‚crans du jeu. Par exemple, le planificateur de bƒtiments est la surcouche "buildingplan.planner", qui apparaŒt quand vous construisez.
+
+Cet onglet montre les surcouches actives, d‚crit chacune, permet de les allumer ou de les ‚teindre et mŠne … leur aide. Pour d‚placer un de ces ‚l‚ments … l'‚cran, "Ctrl""G" ou un clic sur le raccourci ouvre gui/overlay.
+
+
+Onglet ® Pr‚f‚rences ¯
+----------------------
+
+Les r‚glages internes de DFHack : mode mortel (qui cache les outils ® divins ¯), pause du jeu … l'ouverture des fenˆtres DFHack, d‚lai d'un double-clic... Roue dent‚e ou "Entr‚e" pour changer la pr‚f‚rence choisie.
+
+
+Utilisation
+-----------
+
+   gui/control-panel
 @@ gui/cp437-table
 court: Clavier virtuel pour ‚crire … la souris.
 @@ gui/create-item
@@ -1505,6 +2257,73 @@ Exemples
    locate-ore silver --all
 @@ logistics
 court: Trie et achemine les objets des stocks surveill‚s.
+logistics
+=========
+
+tiquettes : fort | auto | animals | items | stockpile
+
+Commande : "logistics"
+
+  Marque et oriente tout seul les objets des stocks surveill‚s.
+
+Les commandes agissent sur le stock s‚lectionn‚ … l'‚cran, sauf si vous en indiquez un autre dans la commande.
+
+Une fois activ‚, l'outil passe deux fois par jour de jeu sur les stocks r‚gl‚s en fonte, commerce, jet ou dressage automatiques, et marque les objets ou animaux concern‚s pour la fonte, le commerce, le jet ou le dressage.
+
+Pour le commerce automatique, les objets ne sont marqu‚s que lorsqu'une caravane approche ou est d‚j… au d‚p“t. Les objets (ou les coffres qui en contiennent) dont un noble a interdit l'exportation ne sont jamais marqu‚s.
+
+Pour r‚gler un stock, s‚lectionnez-le … l'‚cran : les options de "logistics" apparaissent dans le panneau du stock.
+
+L'outil peut aussi affecter tout seul un dresseur aux animaux … moiti‚ dress‚s mais pas encore domestiqu‚s. C'est surtout utile quand des parents … moiti‚ dress‚s ont des petits : ceux-ci h‚ritent du niveau de dressage de leurs parents, mais sans dresseur ils finissent par redevenir sauvages.
+
+
+Utilisation
+-----------
+
+   enable logistics
+   logistics [status]
+   logistics now
+   logistics add [melt] [trade] [dump] [train] [forbid|claim] [<options>]
+   logistics clear [all] [<options>]
+   logistics (enable|disable) autoretrain
+
+
+Exemples
+--------
+
+"logistics"
+   R‚sume tous vos stocks, leurs r‚glages "logistics" et le nombre d'objets marqu‚s (ou … marquer) pour chaque fonction.
+
+"logistics now"
+   Marque tout de suite les objets des stocks surveill‚s selon les r‚glages, que l'outil soit actif ou non.
+
+"logistics add melt"
+   RŠgle le stock s‚lectionn‚ en fonte automatique : les objets fondables qui y arrivent sont marqu‚s pour la fonte.
+
+"logistics add melt trade -s goblinite"
+   RŠgle le(s) stock(s) nomm‚(s) "goblinite" en fonte et commerce automatiques. Les objets sont marqu‚s pour la fonte, mais ceux encore pr‚sents … l'arriv‚e d'une caravane partent au d‚p“t pour ˆtre vendus.
+
+"logistics clear"
+   Retire le stock s‚lectionn‚ de toute surveillance. Les objets d‚j… marqu‚s le restent.
+
+"logistics clear -s 12,15,goblinite"
+   Retire de toute surveillance les stocks nø 12 et 15, ainsi que ceux nomm‚s "goblinite".
+
+"logistics clear all"
+   Retire tous les stocks de toute surveillance.
+
+"logistics enable autoretrain"
+   Surveille les naissances et affecte un dresseur … chaque animal … moiti‚ dress‚.
+
+
+Options
+-------
+
+"-s", "--stockpile <nom ou num‚ro>[,<nom ou num‚ro>...]"
+   Agit sur les stocks de ces noms ou num‚ros au lieu du stock s‚lectionn‚. Ce sont les num‚ros de stock, pas les identifiants de bƒtiment.
+
+"-m", "--melt-masterworks"
+   Avec "logistics add melt", autorise aussi la fonte des chefs-d'oeuvre. Par d‚faut, ils ne sont jamais marqu‚s, mˆme dans un stock en fonte automatique.
 @@ ls
 court: Liste les commandes DFHack disponibles.
 @@ machine-toggle
@@ -1762,6 +2581,112 @@ court: Garde les chambres des absents et des nobles.
 court: Garde les tombes attribu‚es aprŠs la mort.
 @@ prioritize
 court: Augmente la priorit‚ des tƒches importantes.
+prioritize
+==========
+
+tiquettes : fort | auto | jobs
+
+Commande : "prioritize"
+
+  Fait passer d'abord les tƒches importantes.
+
+Cet outil fait prendre et finir au plus vite certains types de tƒches. Enfin, la nourriture est rang‚e avant de pourrir, les peaux tann‚es avant de s'abŒmer, et les cadavres ennemis d‚barrass‚s de votre entr‚e sans traŒner.
+
+Vous pouvez presser d'un coup des tƒches en cours dont vous avez besoin tout de suite, ou bien d‚clarer des types de tƒches prioritaires : prioritize surveille alors leur cr‚ation et les fait passer devant. TrŠs utile dans les forteresses charg‚es, o— des tƒches importantes (mais peu prioritaires pour le jeu) sont oubli‚es ind‚finiment.
+
+Ne choisissez que les types vraiment importants. Avec trop de types, ou trop de tƒches de ces types, ce sont les autres tƒches qui seront oubli‚es : le problŠme mˆme que l'outil doit r‚gler. La liste par d‚faut, propos‚e et test‚e par la communaut‚, est un bon choix. (Dans les nouvelles forteresses PGM, elle est d‚j… active.)
+
+
+Utilisation
+-----------
+
+   enable prioritize
+   prioritize [<options>] [defaults|<type_de_tƒche> ...]
+   prioritize this
+
+
+Exemples
+--------
+
+"prioritize"
+   Affiche les types de tƒches press‚s automatiquement.
+
+"enable prioritize", "prioritize -a defaults"
+   Surveille et presse la liste par d‚faut (voir plus bas).
+
+"prioritize -j"
+   Liste les tƒches pas encore press‚es que vous pouvez presser maintenant.
+
+"prioritize ConstructBuilding DestroyBuilding"
+   Presse toutes les constructions et d‚molitions en cours.
+
+"prioritize this"
+   Presse la tƒche li‚e … ce qui est s‚lectionn‚ (tƒche, nain, animal, objet, bƒtiment, plante ou ordre de travail). Id‚al en raccourci clavier.
+
+"prioritize -a --haul-labor=Food,Body StoreItemInStockpile"
+   Presse tous les transports de nourriture et de cadavres, actuels et futurs.
+
+"disable prioritize"
+   Vide la liste suivie et oublie tout.
+
+
+Options
+-------
+
+"-a", "--add"
+   Presse toutes les tƒches actuelles et futures de ces types.
+
+"-d", "--delete"
+   Arrˆte de presser les nouvelles tƒches de ces types.
+
+"-j", "--jobs"
+   Compte les tƒches non press‚es de chaque type (seulement des types donn‚s, s'il y en a).
+
+"-l", "--haul-labor <type>[,<type>...]"
+   Pour StoreItemInStockpile, ne vise que ces transports : "Stone" (pierre), "Wood" (bois), "Body" (cadavres), "Food" (nourriture), "Refuse" (d‚chets), "Item" (objets), "Furniture" (meubles), "Animals" (animaux). Par d‚faut : tous.
+
+"-n", "--reaction-name <nom>[,<nom>...]"
+   Pour CustomReaction, ne vise que ces r‚actions (liste complŠte avec "-r"). Par d‚faut : toutes.
+
+"-q", "--quiet"
+   N'affiche que les erreurs.
+
+"-r", "--registry"
+   Liste tous les types de tƒches, de transports et de r‚actions valables.
+
+
+Quelles tƒches presser ?
+------------------------
+
+Pressez ce qui doit ˆtre fait vite et que le jeu ne fait pas passer devant de lui-mˆme : transport de nourriture, soins, leviers...
+
+Pressez aussi ce qui bloque d'autres tƒches. Par exemple, les nains remplissent un stock … ras bord sans utiliser les tonneaux, pots et coffres qui le rangeraient mieux : presser ces rangements peut faire la diff‚rence entre de la place pour la viande fraŒche et de la viande qui pourrit … la boucherie.
+
+Et pressez ce qui vous bloque, vous : quand vous faites couper des arbres, c'est souvent pour utiliser le bois ou la place tout de suite.
+
+Attention … "ConstructBuilding" en automatique : avec un grand chantier, ces tƒches peuvent occuper toute la forteresse. Mieux vaut lancer "prioritize ConstructBuilding" seul (sans "-a"), au besoin, pour vider la file du moment.
+
+
+Liste par d‚faut
+----------------
+
+La communaut‚ a r‚uni une liste utile … presque tous, test‚e dans toutes sortes de forteresses :
+
+* objets qui peuvent pourrir ;
+
+* soins, hygiŠne et accompagnement des malades ;
+
+* animaux et prisonniers ;
+
+* tƒches des nobles (gestion des ordres de travail...) ;
+
+* jets d'objets, coupe d'arbres et autres tƒches devant lesquelles on se demande ® mais pourquoi personne ne le fait ?! ¯.
+
+
+Surcouche
+---------
+
+Sur la fiche d'un bƒtiment … construire ou … d‚molir, un panneau indique le nain qui a pris la tƒche (cliquez sur son nom pour aller … lui), avec un bouton ® Priorit‚ absolue ¯. Activez-le si personne ne prend la tƒche et qu'elle presse.
 @@ probe
 court: Affiche les propri‚t‚s internes de la case choisie.
 @@ prospector
@@ -1808,6 +2733,53 @@ court: Lance des commandes quand l'‚tat du jeu change.
 court: Ex‚cute un fichier de commandes DFHack.
 @@ seedwatch
 court: GŠre graines et cuisine selon le stock de graines.
+seedwatch
+=========
+
+tiquettes : fort | auto | plants
+
+Commande : "seedwatch"
+
+  ProtŠge les graines en bloquant la cuisine de certaines plantes.
+
+Contrairement au brassage et aux autres transformations, cuisiner une plante ne rend pas sa graine. Par d‚faut, toutes les plantes peuvent ˆtre cuisin‚es. R‚sultat fr‚quent : vos nains ont tout cuisin‚ et il ne reste plus de graines … planter. Seedwatch ‚vite ce problŠme.
+
+Chaque type de graine peut avoir un stock vis‚. Si le nombre de graines passe sous ce seuil, la plante et ses graines sont interdites en cuisine. S'il remonte au-dessus du seuil + 20, la cuisine est de nouveau permise.
+
+La fenˆtre gui/seedwatch permet de r‚gler les seuils facilement.
+
+
+Utilisation
+-----------
+
+"enable seedwatch"
+   Lance la surveillance. Par d‚faut, toutes les graines sont suivies avec un seuil de "30" ; vous pouvez modifier la liste, ou la vider avec "seedwatch clear" pour faire la v“tre.
+
+"seedwatch [status]"
+   Indique si seedwatch est actif et affiche la liste suivie avec le nombre actuel de graines.
+
+"seedwatch <type> <seuil>"
+   Ajoute ce type … la liste (s'il n'y est pas) et rŠgle son seuil. Le mot "all" … la place d'un type rŠgle le seuil de tous les types. Un seuil de "0" retire le type de la liste.
+
+"seedwatch clear"
+   Vide la liste. Revient … "seedwatch all 0".
+
+Pour voir tous les types de plantes possibles, lancez :
+
+   devel/query --table df.global.world.raws.plants.all --search ^id --maxdepth 1
+
+
+Exemples
+--------
+
+"enable seedwatch"
+   Suit toutes les graines avec un seuil de 30 et lance la surveillance.
+
+"seedwatch MUSHROOM_HELMET_PLUMP 50"
+   Suit les champignons casqu‚s avec un seuil de 50.
+
+"seedwatch MUSHROOM_HELMET_PLUMP 0"
+   Retire les champignons casqu‚s de la liste.
 @@ set-orientation
 court: Modifie les penchants amoureux d'une cr‚ature.
 @@ set-timeskip-duration
@@ -1902,6 +2874,79 @@ court: Rend un nain surnaturellement rapide.
 court: Suspend les constructions.
 @@ suspendmanager
 court: Suspend et reprend les tƒches intelligemment.
+suspendmanager
+==============
+
+tiquettes : fort | auto | jobs
+
+Commande : "suspendmanager"
+
+  Suspend et reprend les tƒches intelligemment.
+
+Commande : "unsuspend"
+
+  Reprend les constructions suspendues.
+
+Une fois activ‚, "suspendmanager" surveille vos tƒches en cours et :
+
+* reprend les tƒches suspendues … cause de mat‚riaux inaccessibles, d'objets qui gˆnent un moment ou d'ouvriers effray‚s par la faune ;
+
+* suspend la plupart des constructions qui empˆcheraient un nain d'atteindre une autre construction (un angle de mur, des murs hauts...) ;
+
+* suspend les constructions pos‚es sur une case … lisser, graver ou creuser en rail : sinon la construction serait finie d'abord et la consigne perdue ;
+
+* suspend les constructions qui s'effondreraient dŠs la fin du chantier (murs ou sols … c“t‚ de grilles ou de barreaux, par exemple) ;
+
+* suspend le d‚montage des piŠces de machine (engrenages, axes, roues … aubes...) dont le retrait laisserait une partie de la machine sans appui, qui s'effondrerait.
+
+Pour r‚gler l'outil dans une fenˆtre, voir gui/suspendmanager.
+
+
+Utilisation
+-----------
+
+"enable suspendmanager"
+   Lance la surveillance des tƒches.
+
+"suspendmanager"
+   Affiche l'‚tat actuel.
+
+"suspendmanager set preventblocking (true|false)"
+   Empˆche les constructions de se bloquer entre elles (actif par d‚faut).
+
+"unsuspend [-s|--skipblocking] [-q|--quiet] [-f|--force]"
+   Fait un seul passage (suspend et reprend comme d‚crit plus haut), que suspendmanager soit actif ou non.
+
+   Pratique pour tout relancer d'un coup quand beaucoup de chantiers ont ‚t‚ suspendus (ouvriers effray‚s par la faune, objets qui gˆnaient...).
+
+
+Options
+-------
+
+"-q", "--quiet"
+   N'affiche pas le r‚sum‚.
+
+"-s", "--skipblocking"
+   Reprend aussi les tƒches qui risquent d'en bloquer d'autres.
+
+"-f", "--force"
+   Reprend toutes les constructions, mˆme sous l'eau ou condamn‚es … s'effondrer ; inclut "--skipblocking".
+
+
+Overlay
+-------
+
+L'outil ajoute aussi un affichage (overlay) : une ic“ne ou une lettre apparaŒt sur les bƒtiments suspendus.
+
+* Une horloge ("P" vert en mode ASCII) : le bƒtiment est encore en projet et attend ses mat‚riaux. Il reprendra tout seul quand ils seront disponibles.
+
+* Un "x" blanc : suspendu par suspendmanager. S‚lectionnez le bƒtiment pour voir pourquoi.
+
+* Un "x" jaune : suspendu, sans outil DFHack qui s'en occupe. Reprenez-le … la main ou avec la commande unsuspend.
+
+* Un "X" rouge : suspendu plusieurs fois de suite. Il faut chercher ce qui bloque (mat‚riau inaccessible, objet utilis‚ pos‚ sur le chantier...).
+
+En mode ASCII, la lettre n'apparaŒt que jeu en pause, car elle cache toute la case. En mode graphique, l'ic“ne ne couvre qu'une partie du bƒtiment et reste toujours visible.
 @@ sync-windmills
 court: Synchronise ou varie les moulins … vent.
 @@ tags
@@ -2031,6 +3076,80 @@ court: Fait revoir leur uniforme aux militaires.
 court: D‚charge un module de la m‚moire.
 @@ unretire-anyone
 court: Jouer l'aventure avec n'importe quel personnage.
+@@ unsuspend
+suspendmanager
+==============
+
+tiquettes : fort | auto | jobs
+
+Commande : "suspendmanager"
+
+  Suspend et reprend les tƒches intelligemment.
+
+Commande : "unsuspend"
+
+  Reprend les constructions suspendues.
+
+Une fois activ‚, "suspendmanager" surveille vos tƒches en cours et :
+
+* reprend les tƒches suspendues … cause de mat‚riaux inaccessibles, d'objets qui gˆnent un moment ou d'ouvriers effray‚s par la faune ;
+
+* suspend la plupart des constructions qui empˆcheraient un nain d'atteindre une autre construction (un angle de mur, des murs hauts...) ;
+
+* suspend les constructions pos‚es sur une case … lisser, graver ou creuser en rail : sinon la construction serait finie d'abord et la consigne perdue ;
+
+* suspend les constructions qui s'effondreraient dŠs la fin du chantier (murs ou sols … c“t‚ de grilles ou de barreaux, par exemple) ;
+
+* suspend le d‚montage des piŠces de machine (engrenages, axes, roues … aubes...) dont le retrait laisserait une partie de la machine sans appui, qui s'effondrerait.
+
+Pour r‚gler l'outil dans une fenˆtre, voir gui/suspendmanager.
+
+
+Utilisation
+-----------
+
+"enable suspendmanager"
+   Lance la surveillance des tƒches.
+
+"suspendmanager"
+   Affiche l'‚tat actuel.
+
+"suspendmanager set preventblocking (true|false)"
+   Empˆche les constructions de se bloquer entre elles (actif par d‚faut).
+
+"unsuspend [-s|--skipblocking] [-q|--quiet] [-f|--force]"
+   Fait un seul passage (suspend et reprend comme d‚crit plus haut), que suspendmanager soit actif ou non.
+
+   Pratique pour tout relancer d'un coup quand beaucoup de chantiers ont ‚t‚ suspendus (ouvriers effray‚s par la faune, objets qui gˆnaient...).
+
+
+Options
+-------
+
+"-q", "--quiet"
+   N'affiche pas le r‚sum‚.
+
+"-s", "--skipblocking"
+   Reprend aussi les tƒches qui risquent d'en bloquer d'autres.
+
+"-f", "--force"
+   Reprend toutes les constructions, mˆme sous l'eau ou condamn‚es … s'effondrer ; inclut "--skipblocking".
+
+
+Overlay
+-------
+
+L'outil ajoute aussi un affichage (overlay) : une ic“ne ou une lettre apparaŒt sur les bƒtiments suspendus.
+
+* Une horloge ("P" vert en mode ASCII) : le bƒtiment est encore en projet et attend ses mat‚riaux. Il reprendra tout seul quand ils seront disponibles.
+
+* Un "x" blanc : suspendu par suspendmanager. S‚lectionnez le bƒtiment pour voir pourquoi.
+
+* Un "x" jaune : suspendu, sans outil DFHack qui s'en occupe. Reprenez-le … la main ou avec la commande unsuspend.
+
+* Un "X" rouge : suspendu plusieurs fois de suite. Il faut chercher ce qui bloque (mat‚riau inaccessible, objet utilis‚ pos‚ sur le chantier...).
+
+En mode ASCII, la lettre n'apparaŒt que jeu en pause, car elle cache toute la case. En mode graphique, l'ic“ne ne couvre qu'une partie du bƒtiment et reste toujours visible.
 @@ warn-stranded
 court: Signale les citoyens isol‚s des autres.
 @@ weather
@@ -2039,6 +3158,76 @@ court: Change la m‚t‚o.
 court: R‚duit le temps d'attente des nains entre deux tƒches.
 @@ workorder
 court: Cr‚e des ordres de travail.
+@@ zone
+zone
+====
+
+tiquettes : unavailable
+
+Commande : "zone"
+
+  G‚rer pƒturages, cages et animaux qui y sont.
+
+Dans cette version, ce sont surtout ses ajouts d'‚cran qui servent (voir ® Surcouches ¯ plus bas). Les commandes ci-dessous sont pour les joueurs avanc‚s.
+
+
+Surcouches
+----------
+
+Affectation des animaux et prisonniers
+
+Quand vous s‚lectionnez une cage, une attache, un pƒturage ou une fosse/bassin, un raccourci ouvre une fenˆtre d'affectation plus pratique que celle du jeu. Vous pouvez :
+
+* chercher une cr‚ature par son nom ;
+
+* trier ou filtrer par statut : ® Affect‚s ici ¯, ® Autre pƒturage ¯, ® Attach‚ ¯, en cage, ® En libert‚ ¯... ;
+
+* trier ou filtrer par caractŠre : animal de compagnie, domestiqu‚, ® · demi dress‚ ¯, ® Sauvage (dressable) ¯, ® Indressable ¯, ® Hostile ¯ ;
+
+* trier par sexe ou par nom ;
+
+* ne garder que les pondeuses, ou que les brouteurs (qui ont besoin d'un pƒturage).
+
+"Entr‚e" ou un clic sur une cr‚ature l'affecte (ou la retire) … la zone ou au bƒtiment choisi ; Maj+clic pour toute une plage. La fenˆtre peut rester ouverte pendant que vous cliquez sur d'autres cages ou pƒturages.
+
+Pour ne plus voir cette option : gui/control-panel, onglet ® Surcouches ¯.
+
+Retirer un lieu
+
+Sur la fiche d'un lieu (temple, guilde, taverne...), le bouton ® Retirer le lieu ¯ l'enlŠve de la liste de la forteresse. Il faut d'abord retirer les postes qui y sont attribu‚s et le d‚tacher de ses zones.
+
+
+Commandes (avanc‚)
+------------------
+
+"zone set"
+   Choisit la zone ou la cage sous le curseur comme cible des commandes suivantes.
+
+"zone assign [<nø de zone>] [<filtre>]"
+   Affecte des cr‚atures … cette zone (ou … la derniŠre choisie avec "set"). Sans filtre, il faut s‚lectionner une cr‚ature … l'‚cran.
+
+"zone unassign [<filtre>]"
+   Retire la cr‚ature de sa zone.
+
+"zone nick <surnom> [<filtre>]" / "zone remnick [<filtre>]"
+   Donne ou retire un surnom. Un surnom protŠge un animal de autobutcher.
+
+"zone enumnick <d‚but de surnom> [<filtre>]"
+   Surnoms num‚rot‚s ("Poule 1", "Poule 2"...).
+
+"zone tocages [<filtre>]"
+   R‚partit des cr‚atures dans les cages construites sous le pƒturage choisi (pratique prŠs d'une boucherie).
+
+"zone uinfo [<filtre>]" / "zone zinfo"
+   Infos sur des cr‚atures / sur la zone sous le curseur.
+
+Filtres utiles : "all" (tous), "count <n>" (au plus n), "own" (les v“tres, presque toujours utile), "race <ID>", "minage"/"maxage <ann‚es>", "male", "female", "tamed", "trained", "grazer" (brouteur), "egglayer" (pondeur), "milkable" (… traire), "caged" (en cage), "unassigned" (sans zone). "not" devant un filtre l'inverse.
+
+Exemple :
+
+   zone assign all own caged grazer
+
+Envoie au pƒturage choisi tous vos brouteurs encore en cage (achet‚s aux marchands, par exemple).
 ]==]
 local function aide_charger()
     if AIDE_FR then return AIDE_FR end
@@ -2049,8 +3238,8 @@ local function aide_charger()
     local function fin()
         if nom then AIDE_FR[nom]={court=court,long=table.concat(lignes,'\n'):gsub('%s+$','')} end
     end
-    for l in (src..'\n'):gmatch('([^\n]*)\n') do
-        l=l:gsub('\r$','')
+    for l0 in (src..'\n'):gmatch('([^\n]*)\n') do
+        local l=l0:gsub('\r$','')
         local n=l:match('^@@ (%S+)%s*$')
         if n then fin();nom,court,lignes=n,nil,{}
         elseif nom and not court and l:match('^court: ') then court=l:sub(8)
@@ -2092,6 +3281,7 @@ if ok_helpdb and helpdb then
     helpdb.get_entry_long_help=function(entry,width)
         local a=actif() and aide_charger()[entry]
         if a and a.long and a.long~='' then return aide_couper(a.long,width) end
+        if actif() then releve('aide', tostring(entry)) end
         return long0(entry,width)
     end
 end
@@ -2121,10 +3311,100 @@ if ok_ov and overlay then
     end
     function DrapeauLangue:onInput(keys)
         if keys._MOUSE_L and self:getMousePos() then
-            local f=io.open(dfhack.getDFPath()..'/traducfr/langue_demande','wb')
+            local f=io.open(dfhack.getDFPath()..'/tradfr/langue_demande','wb')
             if f then f:write('bascule');f:close() end
             return true
         end
     end
-    OVERLAY_WIDGETS={drapeau=DrapeauLangue}
+    -- PGM v31 : ecran Preparez-vous. Regroupe des categories et trie les objets par ordre alphabetique.
+    -- Les deux listes paralleles du jeu (choix etl.list[c] et objets s_item[c]) bougent ensemble.
+    local CAT=df.entity_sell_category
+    local FUSION={
+        {CAT.Weapons,CAT.DiggingImplements},          -- armes + pioches -> "Armes et outils"
+        {CAT.BagsPlant,CAT.BagsLeather},{CAT.BagsSilk,CAT.BagsLeather},{CAT.BagsYarn,CAT.BagsLeather},
+        {CAT.ThreadSilk,CAT.ThreadPlant},{CAT.ThreadYarn,CAT.ThreadPlant},
+        {CAT.RopesSilk,CAT.RopesPlant},{CAT.RopesYarn,CAT.RopesPlant},
+        {CAT.ClothSilk,CAT.ClothPlant},{CAT.ClothYarn,CAT.ClothPlant},
+        {CAT.OtherRecipes,CAT.MeatFishRecipes},
+    }
+    local SANS_ACCENT={[0x82]='e',[0x8a]='e',[0x88]='e',[0x89]='e',[0x90]='e',[0x83]='a',[0x85]='a',[0x84]='a',[0xa0]='a',
+        [0x8c]='i',[0x8b]='i',[0xa1]='i',[0x93]='o',[0x94]='o',[0xa2]='o',[0x96]='u',[0x97]='u',[0x81]='u',[0xa3]='u',[0x87]='c'}
+    local function norm(s)
+        local fr=s
+        if type(traduire)=='function' then
+            local ok,r=pcall(traduire,s)
+            if ok and type(r)=='string' then fr=r end
+        end
+        return (fr:lower():gsub('[\128-\255]',function(c) return SANS_ACCENT[c:byte()] or c end))
+    end
+    -- Cle = nom de l'objet en francais, puis matiere (l'ecran affiche ® hache de guerre en fer ¯)
+    local function cle_tri(item)
+        local nom,mat
+        local ok,def=pcall(dfhack.items.getSubtypeDef,item:getType(),item:getSubtype())
+        if ok and def and def.name then nom=def.name end
+        if not nom then
+            local ok2,d=pcall(dfhack.items.getDescription,item,0,true)
+            return norm(ok2 and d or '')
+        end
+        local ok3,mi=pcall(dfhack.matinfo.decode,item)
+        if ok3 and mi then local ok4,s=pcall(function() return mi:toString() end); if ok4 then mat=s end end
+        return norm(nom)..'|'..norm(mat or '')
+    end
+    local function reorganiser(scr)
+        local etl,si=scr.etl.list,scr.s_item
+        for _,f in ipairs(FUSION) do
+            local a,b=f[1],f[2]
+            local la,sa=etl[a],si[a]
+            if #la>0 and #la==#sa and #etl[b]==#si[b] then
+                for i=0,#la-1 do etl[b]:insert('#',la[i]); si[b]:insert('#',sa[i]) end
+                la:resize(0); sa:resize(0)
+                if scr.current_category==a then scr.current_category=b end
+            end
+        end
+        for c=0,CAT._last_item do
+            if c~=CAT.Pets then
+                local l,s=etl[c],si[c]
+                local n=#l
+                if n>1 and n==#s then
+                    local t={}
+                    for i=0,n-1 do t[#t+1]={l[i],s[i],cle_tri(s[i]),i} end
+                    local trie=true
+                    for i=2,#t do if t[i-1][3]>t[i][3] then trie=false break end end
+                    if not trie then
+                        table.sort(t,function(x,y) if x[3]~=y[3] then return x[3]<y[3] end return x[4]<y[4] end)
+                        for i,e in ipairs(t) do l[i-1]=e[1]; s[i-1]=e[2] end
+                    end
+                end
+            end
+        end
+    end
+    local function signature(scr)
+        local sig={}
+        for c=0,CAT._last_item do sig[#sig+1]=#scr.s_item[c] end
+        return table.concat(sig,',')
+    end
+    local derniere_signature=nil
+    PrepareCategories=defclass(PrepareCategories,overlay.OverlayWidget)
+    PrepareCategories.ATTRS{
+        desc='PGM : categories regroupees et objets tries par ordre alphabetique (ecran Preparez-vous).',
+        default_pos={x=1,y=1},
+        default_enabled=true,
+        viewscreens={'setupdwarfgame'},
+        frame={w=0,h=0},
+        overlay_onupdate_max_freq_seconds=0,
+    }
+    function PrepareCategories:overlay_onupdate(scr)
+        if not scr or not df.viewscreen_setupdwarfgamest:is_instance(scr) then
+            scr=dfhack.gui.getViewscreenByType(df.viewscreen_setupdwarfgamest,0)
+        end
+        if not scr then return end
+        if not actif() then return end      -- anglais (drapeau) : ecran d'origine, rien n'est regroupe ni trie
+        local sig=signature(scr)
+        if sig==derniere_signature then return end
+        local ok,err=pcall(reorganiser,scr)
+        if not ok then dfhack.printerr('tradfr : Preparez-vous : '..tostring(err)) end
+        derniere_signature=signature(scr)
+    end
+    function PrepareCategories:onRenderBody() end
+    OVERLAY_WIDGETS={drapeau=DrapeauLangue,preparez_vous=PrepareCategories}
 end

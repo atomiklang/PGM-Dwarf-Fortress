@@ -36,10 +36,25 @@ function Popup:onRenderBody(dc)
     if not controller then return end
     local w=dfhack.screen.getWindowSize()
     self.width=30
-    self.left=math.max(0,math.min(w-self.width,self.anchor_x-math.floor(self.width/2)))
+    -- (PGM) la mini-carte graphique passe par-dessus le texte : on ouvre la barre a sa gauche.
+    if not self.mm_left then
+        self.mm_left=w-24
+        local _,h=dfhack.screen.getWindowSize()
+        for y=3,math.min(34,h-2) do
+            local row=''
+            for x=math.max(0,w-35),w-1 do
+                local pen=dfhack.screen.readTile(x,y)
+                local ch=pen and pen.ch or 32
+                row=row..string.char(ch>=32 and ch<127 and ch or 32)
+            end
+            local i=row:find('Alti',1,true) or row:find('Elev',1,true)
+            if i then self.mm_left=math.max(0,w-35)+i-1;break end
+        end
+    end
+    self.left=math.max(0,math.min(self.mm_left-self.width-1,self.anchor_x-math.floor(self.width/2)))
     -- Native top layer is composited after the graphical minimap. The parent
     -- redraw resets its lifetime on the next frame; no persistent UI buffer patch.
-    df.global.gps.top_in_use=true
+    -- (PGM) ne plus forcer la couche du dessus : elle reaffichait de vieilles fenetres (aide Zones) et decalait les portraits.
     dc:seek(self.left,2):pen{fg=COLOR_BROWN,bg=COLOR_BLACK}:string('+'..string.rep('-',self.width-2)..'+')
     dc:seek(self.left,3):string('|'..string.rep(' ',self.width-2)..'|')
     dc:seek(self.left,4):string('+'..string.rep('-',self.width-2)..'+')
@@ -50,7 +65,7 @@ end
 function Popup:onIdle()
     Popup.super.onIdle(self)
     local x,y=self:getMousePos()
-    if x and self.left and x>=self.left and x<self.left+(self.width or 30) and y>=0 and y<=4 then
+    if x and self.left and x>=self.left and x<=math.max(self.left+(self.width or 30),self.anchor_x+2) and y>=0 and y<=4 then
         self.last_hover=dfhack.getTickCount()
     elseif dfhack.getTickCount()-self.last_hover>300 then self:dismiss() end
 end
@@ -65,8 +80,16 @@ function Popup:onInput(keys)
         if offset%7>=5 then return true end
         local ok,msg=controller:select(rates[math.floor(offset/7)+1])
         if not ok then dfhack.printerr(msg) end
-        self:dismiss();return true
+        self:dismiss()
     end
+    -- Tout clic dans la barre de vitesse est absorbe : sinon le jeu le recoit aussi
+    -- (bouton d'aide natif dessous -> tuto Zones).
+    if (keys._MOUSE_L or keys._MOUSE_L_DOWN or keys._MOUSE_R) and self:isMouseOver() then
+        df.global.enabler.mouse_lbut=0; df.global.enabler.mouse_rbut=0
+        if df.global.enabler.mouse_lbut_down~=nil then df.global.enabler.mouse_lbut_down=0 end
+        return true
+    end
+    if not popup then return true end
     -- No new bindings: native pause and all other game controls pass through.
     return Popup.super.onInput(self,keys)
 end

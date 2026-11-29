@@ -28,7 +28,7 @@ def check(game, payload, manifest, game_closed):
         n=f.name.lower()
         if n.replace('-','').replace('_','')=='dffr' or 'dfint' in n or n.startswith('dfhooks_chain'): raise ValueError('DF-FR/foreign chain detected')
     hashes=json.loads(Path(manifest).read_text())
-    expected={'dfhooks_pgm.dll','pgm-hook/profile.bin','traducfr/dictionnaire.csv','traducfr/modeles.txt','dfhack-config/scripts/traducfr-dfhack.lua','dfhack-config/scripts/pgm-windows-infobulles.lua'}
+    expected={'dfhooks_pgm.dll','pgm-hook/profile.bin','tradfr/dictionnaire.csv','tradfr/modeles.txt','dfhack-config/scripts/tradfr-dfhack.lua','dfhack-config/scripts/pgm-windows-infobulles.lua'}
     if set(hashes)!=expected: raise ValueError('Unexpected payload paths')
     for name,digest in hashes.items():
         if sha(safe(payload,name))!=digest: raise ValueError('Payload checksum mismatch: '+name)
@@ -38,11 +38,15 @@ def check(game, payload, manifest, game_closed):
 def install(game,payload,manifest,game_closed):
     game=Path(game);payload=Path(payload);hashes=check(game,payload,manifest,game_closed)
     backup=safe(game,STATE)
+    if backup.exists() and 'traducfr' in (backup/'state.json').read_text():
+        uninstall(game,game_closed)  # ancien nom traducfr : on restaure puis on installe tradfr
+        old=safe(game,'traducfr')
+        if old.is_dir() and not any(old.iterdir()): old.rmdir()
     if backup.exists(): raise ValueError('Existing installation/backup; uninstall first')
     init='dfhack-config/init/dfhack.init'
     original=safe(game,init).read_bytes() if safe(game,init).exists() else b''
     lines=original.splitlines()
-    for command in [b'traducfr-dfhack',b'pgm-windows-infobulles']:
+    for command in [b'tradfr-dfhack',b'pgm-windows-infobulles']:
         if command not in lines: lines.append(command)
     data={n:(payload/n).read_bytes() for n in hashes};data[init]=b'\n'.join(lines)+b'\n'
     state={}

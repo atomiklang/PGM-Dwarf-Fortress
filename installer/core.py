@@ -9,11 +9,30 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-VERSION = '0.1.0-beta.7'
+VERSION = '0.1.0-beta.8'
 PAYLOAD_VERSION = '0.1.0-beta.22'
 REPO = 'atomiklang/PGM-Dwarf-Fortress'
 API = f'https://api.github.com/repos/{REPO}/releases'
 MAX_DOWNLOAD = 64 * 1024 * 1024
+
+
+def edition(root=None):
+    """'fr' (French translation available) or 'en' (English only), fixed at build time."""
+    import sys
+    root = Path(root or getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+    path = root / 'edition.txt'
+    value = path.read_text(encoding='utf-8').strip() if path.is_file() else 'fr'
+    if value not in ('fr', 'en'):
+        raise ValueError('Unknown installer edition: ' + value)
+    return value
+
+
+EDITION = edition()
+
+
+def asset_prefix(system, edition=None):
+    tag = 'EN-' if (edition or EDITION) == 'en' else ''
+    return f'PGM-Installer-{tag}' + ('Windows-' if system == 'Windows' else 'Linux-')
 
 
 def fetch(url, limit):
@@ -45,7 +64,7 @@ def newer_than(candidate, current):
 def release_for(system):
     # Beta releases are prereleases, so /latest would incorrectly omit them.
     releases = json.loads(fetch(API + '?per_page=30', 2 * 1024 * 1024))
-    prefix = 'PGM-Installer-Windows-' if system == 'Windows' else 'PGM-Installer-Linux-'
+    prefix = asset_prefix(system)
     suffix = '.exe' if system == 'Windows' else '.bin'
     candidates = []
     for release in releases:

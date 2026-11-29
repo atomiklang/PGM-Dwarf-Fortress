@@ -9,9 +9,9 @@ import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-PAYLOAD_FILES = {'libdfhooks_traducfr.so','traducfr/dictionnaire.csv',
- 'traducfr/corrections_fr.csv','traducfr/modeles.txt','traducfr/reglages.txt',
- 'dfhack-config/scripts/traducfr-dfhack.lua','dfhack-config/scripts/traducfr-fps.lua'}
+PAYLOAD_FILES = {'libdfhooks_tradfr.so','tradfr/dictionnaire.csv',
+ 'tradfr/corrections_fr.csv','tradfr/modeles.txt','tradfr/reglages.txt',
+ 'dfhack-config/scripts/tradfr-dfhack.lua','dfhack-config/scripts/tradfr-fps.lua'}
 
 LINUX_BUILD_FILES = {'installer.py', 'CREDITS.md', 'README.md', 'VALIDATION.txt',
  'BUILD-INFO.json', 'payload-sha256.json', 'tests/test_installer.py'}
@@ -45,8 +45,8 @@ def validate_presets(path):
     return selected
 
 WINDOWS_FILES = {'dfhooks_pgm.dll', 'pgm-hook/profile.bin',
- 'traducfr/dictionnaire.csv', 'traducfr/modeles.txt',
- 'dfhack-config/scripts/traducfr-dfhack.lua',
+ 'tradfr/dictionnaire.csv', 'tradfr/modeles.txt',
+ 'dfhack-config/scripts/tradfr-dfhack.lua',
  'dfhack-config/scripts/pgm-windows-infobulles.lua'}
 
 def verify_windows(root):
@@ -106,6 +106,9 @@ def bundle_manifest(root):
     if windows.exists():
         verify_windows(root)
         files += [p for p in windows.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
+    animations=root/'animations'
+    if animations.exists():
+        files += [p for p in animations.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
     navigation=root/'navigation'
     if navigation.exists():
         files += [p for p in navigation.rglob('*') if p.is_file() and '__pycache__' not in p.parts]

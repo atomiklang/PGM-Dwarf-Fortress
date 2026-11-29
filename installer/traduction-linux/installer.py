@@ -26,11 +26,11 @@ SIGNATURES = {
 }
 
 PAYLOAD_FILES = {
-    'libdfhooks_traducfr.so',
-    'traducfr/dictionnaire.csv', 'traducfr/corrections_fr.csv',
-    'traducfr/modeles.txt', 'traducfr/reglages.txt',
-    'dfhack-config/scripts/traducfr-dfhack.lua',
-    'dfhack-config/scripts/traducfr-fps.lua',
+    'libdfhooks_tradfr.so',
+    'tradfr/dictionnaire.csv', 'tradfr/corrections_fr.csv',
+    'tradfr/modeles.txt', 'tradfr/reglages.txt',
+    'dfhack-config/scripts/tradfr-dfhack.lua',
+    'dfhack-config/scripts/tradfr-fps.lua',
 }
 MANAGED_FILES = PAYLOAD_FILES | {
     'libdfhooks.so', 'dfhooks_dfhack.ini', 'dfhack-config/init/dfhack.init',
@@ -61,7 +61,8 @@ def validate_state(state):
     if not isinstance(state.get('backup'), str) or not re.fullmatch(r'[0-9a-f]{32}', state['backup']):
         raise ValueError('Invalid backup identifier.')
     files = state.get('files')
-    if not isinstance(files, dict) or set(files) != MANAGED_FILES:
+    legacy = {n.replace('tradfr', 'traducfr') for n in MANAGED_FILES}  # ancien nom, migré par linux_upgrade
+    if not isinstance(files, dict) or set(files) not in (MANAGED_FILES, legacy):
         raise ValueError('Unexpected files in installation state.')
     for name, record in files.items():
         if not isinstance(record, dict):
@@ -171,7 +172,7 @@ def save_state(game, state):
 def make_plan(game, dfhack):
     check_game(game)
     for ini in game.glob('*dfhooks*.ini'):
-        if 'libdfhooks_traducfr.so' in ini.read_text(errors='replace'):
+        if 'libdfhooks_tradfr.so' in ini.read_text(errors='replace'):
             raise ValueError(f'Existing PGM hook indirection would load the library twice: {ini}')
     payload = ROOT / 'payload'
     manifest = read_manifest()
@@ -181,7 +182,7 @@ def make_plan(game, dfhack):
         if digest(data) != expected:
             raise ValueError(f'Damaged package file: {name}')
         files[name] = data
-    dictionary = files['traducfr/dictionnaire.csv'].decode('cp850')
+    dictionary = files['tradfr/dictionnaire.csv'].decode('cp850')
     if len(list(csv.reader(io.StringIO(dictionary)))) < 1000:
         raise ValueError('Translation dictionary is incomplete.')
     candidates = [dfhack] if dfhack else [game, game.parent / 'DFHack']
@@ -207,9 +208,9 @@ def make_plan(game, dfhack):
         raise ValueError('Existing PGM initialization block found without a matching installation state.')
     # Reuse an existing standalone initialization line when upgrading the local setup.
     lines = data.splitlines()
-    if not any(line.strip() == b'traducfr-dfhack' for line in lines):
+    if not any(line.strip() == b'tradfr-dfhack' for line in lines):
         data += (b'\n' if data and not data.endswith(b'\n') else b'')
-        data += (BEGIN + '\ntraducfr-dfhack\n' + END + '\n').encode()
+        data += (BEGIN + '\ntradfr-dfhack\n' + END + '\n').encode()
     files['dfhack-config/init/dfhack.init'] = data
     for name in files:
         checked_target(game, name)
@@ -273,7 +274,7 @@ def install(game, dfhack):
         restore(game, state)
         raise
     print('Installed PGM Linux translation. Launch the game through Steam with DFHack.')
-    print('F12 or Ctrl+Alt+F (or the DFHack command traduction-switch) switches FR/EN. Check traducfr/traducfr.log after startup.')
+    print('F12 or Ctrl+Alt+F (or the DFHack command traduction-switch) switches FR/EN. Check tradfr/tradfr.log after startup.')
 
 
 def make_plan_without_init(game, dfhack):

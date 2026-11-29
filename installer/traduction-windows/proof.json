@@ -1,11 +1,11 @@
 {
   "tested_payload": {
-    "dfhack-config/scripts/pgm-windows-infobulles.lua": "24fac42621e5a1cec20227e540616c73ed010b990b602c6fa35c234cc30f529e",
-    "dfhack-config/scripts/traducfr-dfhack.lua": "7af3cde40da37181a70bee3c45dd5703f98ca91c2e418b31087c7239b20a543c",
-    "dfhooks_pgm.dll": "486a0554795ee92041c74889b5688b1eba5d7072bafc7eadd4e6cb14cbff051c",
+    "dfhack-config/scripts/pgm-windows-infobulles.lua": "43c5a1897f752b74e8835fb9ef68410e63aae56d12317859de672e6de58fa448",
+    "dfhack-config/scripts/tradfr-dfhack.lua": "81d0cebef722e9924d89eba1aa09008f00367047758bf65ac067af54fe38b002",
+    "dfhooks_pgm.dll": "57baaf4801c21375e05b5a5a6544f6f5459de409239d36ef000234d7b9610734",
     "pgm-hook/profile.bin": "aac0c7646daa471cf743dbef7a5de0dd2d200ccfc825a73dbbc78fe31eeea6e9",
-    "traducfr/dictionnaire.csv": "84b8032fe65b0d41ae694c7bc5d1b4775acbf92a605bed2f8b1928b1904399bb",
-    "traducfr/modeles.txt": "11e6f4ab0d7b07b836e6ce8f8db06d49dbea014f50cda0554bf457921fa87520"
+    "tradfr/dictionnaire.csv": "b2ef81ee7dc9f72558126643fa06330aa3fa64b8b7270ed1d6f816470c0fbfe4",
+    "tradfr/modeles.txt": "436283293ce30712eb503d52197dfec8950d84b689d0591d5375f6bdf9bd12c2"
   },
   "experimental": true,
   "proton_test_passed": true,

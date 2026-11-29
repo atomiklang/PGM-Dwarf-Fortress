@@ -30,7 +30,7 @@ class Migration(unittest.TestCase):
         self.apply();self.engine.restore(self.game,self.engine.read_state(self.game))
         for n in self.old:self.assertEqual((self.game/n).read_bytes(),self.original[n])
     def test_personal_change_refused(self):
-        p=self.game/'traducfr/modeles.txt';p.write_bytes(b'personal')
+        p=self.game/'tradfr/modeles.txt';p.write_bytes(b'personal')
         with self.assertRaises(ValueError):self.apply()
         self.assertEqual(p.read_bytes(),b'personal');self.assertEqual(self.engine.read_state(self.game),self.state)
     def test_rollback_after_partial_write(self):
@@ -49,5 +49,27 @@ class Migration(unittest.TestCase):
         self.apply();before=self.engine.read_state(self.game);self.apply()
         self.assertEqual(self.engine.read_state(self.game),before)
     def test_symlink_refused(self):
-        p=self.game/'traducfr/modeles.txt';p.unlink();p.symlink_to(self.game/'libdfhooks.so')
+        p=self.game/'tradfr/modeles.txt';p.unlink();p.symlink_to(self.game/'libdfhooks.so')
         with self.assertRaises(ValueError):self.apply()
+
+@unittest.skipUnless(sys.platform == 'linux', 'Linux migration engine')
+class RenommageTradfr(unittest.TestCase):
+    def test_ancien_nom_traducfr_restaure_puis_reinstalle(self):
+        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);game=Path(t.name)
+        engine=core.linux_engine(Path(__file__).resolve().parents[1])
+        names=[n.replace('tradfr','traducfr') for n in sorted(engine.MANAGED_FILES)]
+        token='b'*32;state={'phase':'installed','backup':token,'files':{}}
+        for n in names:
+            p=game/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'old '+n.encode())
+            orig=b'orig '+n.encode() if 'traducfr' not in n else None
+            if orig:
+                b=game/engine.STATE_DIR/'backups'/token/n;b.parent.mkdir(parents=True,exist_ok=True);b.write_bytes(orig)
+            state['files'][n]={'original':engine.digest(orig) if orig else None,'installed':engine.digest(b'old '+n.encode()),'mode':0o644}
+        engine.save_state(game,state)
+        called=[]
+        with patch.object(engine,'make_plan_without_init',return_value={}), patch.object(engine,'install',side_effect=lambda g,d:called.append(g)):
+            linux_upgrade.install(engine,game,None)
+        self.assertEqual(called,[game])
+        self.assertFalse((game/'traducfr').exists())
+        self.assertFalse((game/'libdfhooks_traducfr.so').exists())
+        self.assertEqual((game/'libdfhooks.so').read_bytes(),b'orig libdfhooks.so')
