@@ -1,0 +1,13 @@
+tile_page_pgm_visages_et_bulles
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_VISAGES_EARTHEN]
+    [FILE:images/pgm_visages_earthen.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:112:24]
+
+[TILE_PAGE:PGM_BULLES_EARTHEN]
+    [FILE:images/pgm_bulles_earthen.png]
+    [TILE_DIM:32:32]
+    [PAGE_DIM_PIXELS:96:32]

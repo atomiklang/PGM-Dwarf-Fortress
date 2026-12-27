@@ -1,0 +1,162 @@
+diff --git b/dessins.h b/dessins.h
+new file mode 100644
+index 0000000..96a3526
+--- /dev/null
++++ b/dessins.h
+@@ -0,0 +1,41 @@
++// PGM — petits objets posés sur la carte par les scripts (pupitre et livre d'un élève) : des rectangles de couleur,
++// en 32es de case, dessinés après les créatures et avant la lumière. Calcul pur, testé par test_dessins.cpp.
++#pragma once
++#include <cstdint>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace pgm_dessins {
++struct dessin { int x = 0, y = 0, dx = 0, dy = 0, l = 0, h = 0; uint32_t rvb = 0; };
++struct sommet { float x, y; uint8_t r, g, b; };
++
++// Lignes : x y dx dy largeur hauteur rrvvbb. Une ligne mal formée est ignorée.
++inline std::vector<dessin> lire(const std::string &texte, size_t maximum = 6000) {
++    std::vector<dessin> r;
++    std::istringstream lignes(texte);
++    std::string l;
++    while (r.size() < maximum && std::getline(lignes, l)) {
++        std::istringstream s(l);
++        dessin d;
++        s >> d.x >> d.y >> d.dx >> d.dy >> d.l >> d.h >> std::hex >> d.rvb;
++        if (!s.fail() && d.l > 0 && d.h > 0) r.push_back(d);
++    }
++    return r;
++}
++
++// origine : pixel du coin de la vue ; taille : pixels par case ; vx, vy : case du coin de la vue.
++inline std::vector<sommet> dessiner(const std::vector<dessin> &dessins, float ox, float oy, float taille, int vx, int vy, int large, int haut) {
++    std::vector<sommet> v;
++    const float p = taille / 32.f;
++    for (const auto &d : dessins) {
++        const int cx = d.x - vx, cy = d.y - vy;
++        if (cx < -2 || cy < -2 || cx > large + 1 || cy > haut + 1) continue;
++        const float x1 = ox + cx * taille + d.dx * p, y1 = oy + cy * taille + d.dy * p, x2 = x1 + d.l * p, y2 = y1 + d.h * p;
++        const uint8_t r = uint8_t(d.rvb >> 16), g = uint8_t(d.rvb >> 8), b = uint8_t(d.rvb);
++        const sommet s1{x1, y1, r, g, b}, s2{x2, y1, r, g, b}, s3{x1, y2, r, g, b}, s4{x2, y2, r, g, b};
++        v.insert(v.end(), {s1, s2, s3, s3, s2, s4});
++    }
++    return v;
++}
++} // namespace pgm_dessins
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index 1a99af7..d4fbfc1 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -28,6 +28,7 @@
+ #include "LuaTools.h"
+ #include "PluginLua.h"
+ #include "marques.h"
++#include "dessins.h"
+ 
+ #include "modules/DFSDL.h"
+ #include "modules/Units.h"
+@@ -1067,6 +1068,35 @@ void dessiner_marques(df::renderer_2d_base *renderer) {
+     set_blend_mode(sdl, melange);
+ }
+ 
++// PGM : objets posés devant les créatures (pupitres de l'université), sous la lumière comme le reste de la carte.
++struct dessins_poses { std::vector<pgm_dessins::dessin> liste; int x = 0, y = 0; uint32_t quand = 0; };
++dessins_poses dessins_courants;   // protégé par marques_mutex
++
++void dessiner_dessins(df::renderer_2d_base *renderer) {
++    std::vector<pgm_dessins::sommet> traits;
++    auto *vp = gps ? gps->main_viewport : nullptr;
++    if (!viewport_readable(vp) || renderer->sdl_renderer == nullptr) return;
++    const int taille = tile_size(renderer->viewport_zoom_factor);
++    {
++        std::lock_guard<std::mutex> lock(marques_mutex);
++        if (dessins_courants.liste.empty() || Core::getInstance().p->getTickCount() - dessins_courants.quand > marques_duree_ms) return;
++        traits = pgm_dessins::dessiner(dessins_courants.liste, float(renderer->origin_x), float(renderer->origin_y), float(taille),
++                                       dessins_courants.x, dessins_courants.y, vp->dim_x, vp->dim_y);
++    }
++    if (traits.empty()) return;
++    std::vector<SDL_Vertex> v;
++    v.reserve(traits.size());
++    for (const auto &t : traits) v.push_back({{t.x, t.y}, {t.r, t.g, t.b, 255}, {}});
++    auto *sdl = static_cast<SDL_Renderer *>(renderer->sdl_renderer);
++    SDL_Rect avant{};
++    const bool avait = is_clip_enabled(sdl) == SDL_TRUE;
++    if (avait) get_clip_rect(sdl, &avant);
++    const SDL_Rect vue{renderer->origin_x, renderer->origin_y, vp->dim_x * taille, vp->dim_y * taille};
++    set_clip_rect(sdl, &vue);
++    render_geometry(sdl, nullptr, v.data(), int(v.size()), nullptr, 0);
++    set_clip_rect(sdl, avait ? &avant : nullptr);
++}
++
+ struct marques_hook : df::renderer_2d_base {
+     typedef df::renderer_2d_base interpose_base;
+     DEFINE_VMETHOD_INTERPOSE(void, update_all, ()) {
+@@ -1085,7 +1115,7 @@ void renderer_hook::interpose_fn_update_all() {
+     // update_all is the existing UI stage, so world correction must run first.
+     {
+         std::lock_guard<std::mutex> lock(rendu_mutex);
+-        if (rendu_pret) render_interpolated_world(this);
++        if (rendu_pret) { render_interpolated_world(this); dessiner_dessins(this); }
+         marques_origine = df::coord2d(origin_x, origin_y);   // pgm-lumieres la remet en place avant les marques
+         marques_carte = true;
+     }
+@@ -1132,7 +1162,7 @@ bool load_sdl(color_ostream &out) {
+ }
+ 
+ void reset_state() {
+-    { std::lock_guard<std::mutex> lock(marques_mutex); marques_courantes = {}; }
++    { std::lock_guard<std::mutex> lock(marques_mutex); marques_courantes = {}; dessins_courants = {}; }
+     demo_row = -1; pick_mode = false;   // relecture : rien ne survit à l'arrêt
+     animation_manager = visual_animation_manager();
+     previous_coverage.clear();
+@@ -1160,6 +1190,18 @@ bool marques(std::string texte) {
+     return true;
+ }
+ 
++// Appelée par le module « etude » à chaque image. Faux : module éteint, rien n'est dessiné.
++bool dessins(std::string texte) {
++    if (!is_enabled) return false;
++    dessins_poses d;
++    d.liste = pgm_dessins::lire(texte);
++    d.x = window_x ? *window_x : 0; d.y = window_y ? *window_y : 0;
++    d.quand = Core::getInstance().p->getTickCount();
++    std::lock_guard<std::mutex> lock(marques_mutex);
++    std::swap(dessins_courants, d);
++    return true;
++}
++
+ command_result status_command(color_ostream &out, std::vector<std::string> &parameters) {
+     if (parameters.empty()) {
+         out.print("pgm-animations: {}\n", is_enabled ? "enabled" : "disabled");
+@@ -1243,6 +1285,7 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+ 
+ DFHACK_PLUGIN_LUA_FUNCTIONS {
+     DFHACK_LUA_FUNCTION(marques),
++    DFHACK_LUA_FUNCTION(dessins),
+     DFHACK_LUA_END
+ };
+ 
+diff --git b/test_dessins.cpp b/test_dessins.cpp
+new file mode 100644
+index 0000000..b2028d7
+--- /dev/null
++++ b/test_dessins.cpp
+@@ -0,0 +1,16 @@
++#undef NDEBUG
++#include <cassert>
++#include <cmath>
++#include "dessins.h"
++using namespace pgm_dessins;
++int main() {
++    auto d = lire("10 20 0 -8 16 4 ff8000\nn'importe quoi\n1 2 3\n10 20 0 0 0 4 ffffff\n\n11 20 31 0 1 1 000001\n");
++    assert(d.size() == 2 && d[0].dy == -8 && d[0].rvb == 0xff8000 && d[1].rvb == 1);
++    assert(lire("").empty());
++    std::string trop; for (int i = 0; i < 7000; ++i) trop += "1 1 0 0 1 1 ffffff\n";
++    assert(lire(trop).size() == 6000);
++    auto v = dessiner(d, 7, 3, 48, 8, 18, 40, 30);
++    assert(v.size() == 12 && v[0].r == 255 && v[0].g == 128 && v[0].b == 0);
++    assert(std::fabs(v[0].x - (7 + 2 * 48)) < .01f && std::fabs(v[0].y - (3 + 2 * 48 - 12)) < .01f && std::fabs(v[5].x - (7 + 2 * 48 + 24)) < .01f);
++    assert(dessiner(d, 0, 0, 48, 500, 500, 40, 30).empty());   // hors de la vue
++}

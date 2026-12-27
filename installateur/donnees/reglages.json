@@ -1,0 +1,4 @@
+{
+  "init.txt": { "FONT": "pgm_recursive.png", "FULLFONT": "pgm_recursive.png", "BASIC_FONT": "pgm_recursive.png", "G_FPS_CAP": "100", "PRINT_MODE": "STANDARD" },
+  "d_init.txt": { "SPECIFIC_SEED_CAP": "50", "FORTRESS_SEED_CAP": "30000", "NUMBER_OF_LOWER_ELEVATIONS_SHOWN": "4", "SHOW_ALL_HISTORY_IN_FORT_MODE": "YES", "SHOW_RECTANGLE_DIMENSIONS": "NO" }
+}

@@ -1,0 +1,2 @@
+FROM localhost/pgm-build-df:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake ninja-build make libsdl2-dev zlib1g-dev git ca-certificates && rm -rf /var/lib/apt/lists/*

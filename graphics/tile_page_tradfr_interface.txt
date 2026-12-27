@@ -1,0 +1,38 @@
+tile_page_tradfr_interface
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:TRADFR_ANNONCES]
+    [FILE:images/interface_bits_announcements_tweaked.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:128:36]
+
+[TILE_PAGE:TRADFR_ETATS]
+    [FILE:images/interface_bits_tweaked.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:512:732]
+
+[TILE_PAGE:TRADFR_SUPPRESSION]
+    [FILE:images/squad_disband.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:64:36]
+
+[TILE_PAGE:PGM_ETATS_EARTHEN]
+    [FILE:images/pgm_etats_earthen.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:272:36]
+
+[TILE_PAGE:PGM_LIENS_EARTHEN]
+    [FILE:images/pgm_liens_earthen.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:320:36]
+
+[TILE_PAGE:PGM_ZONES_EARTHEN]
+    [FILE:images/pgm_zones_earthen.png]
+    [TILE_DIM:32:32]
+    [PAGE_DIM_PIXELS:64:32]
+
+[TILE_PAGE:PGM_PRIORITES_EARTHEN]
+    [FILE:images/pgm_priorites_earthen.png]
+    [TILE_DIM:8:12]
+    [PAGE_DIM_PIXELS:224:72]

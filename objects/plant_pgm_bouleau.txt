@@ -1,0 +1,8 @@
+plant_pgm_bouleau
+
+[OBJECT:PLANT]
+
+PGM : bois de bouleau couleur creme (va avec l'image de Better Birch Trees)
+[SELECT_PLANT:BIRCH]
+	[SELECT_MATERIAL:WOOD]
+		[STATE_COLOR:ALL_SOLID:CREAM]

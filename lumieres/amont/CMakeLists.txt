@@ -1,0 +1,26 @@
+project(pgm-lumieres)
+
+set(DFLIGHT_DIRS src src/light src/glow src/sky src/weather src/game)
+
+# A plugin with a vmethod interpose must link to lua.
+dfhack_plugin(pgm-lumieres
+    src/dflight.cpp
+    src/game/gameplay.cpp
+    src/game/flames.cpp
+    src/game/icons.cpp
+    src/game/map_reader.cpp
+    src/glow/glow_d3d9.cpp
+    src/glow/glow_sdl.cpp
+    src/sky/sun_shadow_sdl.cpp
+    src/weather/clouds_sdl.cpp
+    src/weather/precip_sdl.cpp
+    src/weather/water_sdl.cpp
+    src/glow/glow_gl.cpp
+    LINK_LIBRARIES lua ${CMAKE_DL_LIBS})
+if(BUILD_PLUGINS)
+    # SDL headers for types only; the functions are looked up at run time.
+    target_include_directories(pgm-lumieres PRIVATE ${DFLIGHT_DIRS} ${SDL2_INCLUDE_DIRS})
+    install(FILES data/chandelier.png DESTINATION ${DFHACK_DATA_DESTINATION}/data/pgm-lumieres)
+    install(DIRECTORY data/icons/ DESTINATION ${DFHACK_DATA_DESTINATION}/data/pgm-lumieres/icons
+        FILES_MATCHING PATTERN "*.png")
+endif()

@@ -1,0 +1,12 @@
+Ce paquet reemploie trois planches graphiques de Trainzack, provenant de
+Interface Tweaks (Without Hotkey Hints), version 1.6.
+Source : https://steamcommunity.com/sharedfiles/filedetails/?id=2901961781
+Licence : Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/
+
+L'adaptation change les noms des planches et ne declare que les boutons
+selectionnes pour DF 53.17. Les deux etats de selection commerciale
+ont ete recolores dans la palette Earthen de PGM.
+Le paquet est distribue sous la meme licence CC BY-SA 4.0.
+
+Metallic palette (metal colors) by Caldfir — Workshop 3161048506, adapted for Tougher Bodies.

@@ -1,0 +1,8 @@
+tile_page_pgm_lanterne
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_LANTERNE]
+	[FILE:images/pgm_lanterne.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:32:32]

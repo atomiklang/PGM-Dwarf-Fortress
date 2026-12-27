@@ -1,0 +1,227 @@
+[
+ {
+  "id": "3072627813",
+  "mod": "accurate_domestic_animal_graphics",
+  "nom": "Accurate Domestic Animal Graphics Compilation"
+ },
+ {
+  "id": "2905522743",
+  "mod": "FANTASTIC_FANTASY_FORTRESS",
+  "nom": "Fantastic Fantasy Fortress"
+ },
+ {
+  "id": "2912571821",
+  "mod": "Vanilla_Weapon_Overhaul",
+  "nom": "Vanilla Weapon Overhaul"
+ },
+ {
+  "id": "3450056182",
+  "mod": "VWO_FFF",
+  "nom": "VWO Patch - Fantastic Fantasy Fortress"
+ },
+ {
+  "id": "3443853518",
+  "mod": "Biodiversity_Booster",
+  "nom": "Biodiversity Booster"
+ },
+ {
+  "id": "3446501709",
+  "mod": "Biodiversity_Booster_FFF",
+  "nom": "Biodiversity Booster - Fantastic Fantasy Fortress"
+ },
+ {
+  "id": "3437484567",
+  "mod": "Tougher_Bodies",
+  "nom": "Tougher Bodies"
+ },
+ {
+  "id": "3785668645",
+  "mod": "rebalanced_metals",
+  "nom": "Rebalanced Metals"
+ },
+ {
+  "id": "3794218914",
+  "mod": "rebalanced_metals_extended",
+  "nom": "Rebalanced Metals Extended"
+ },
+ {
+  "id": "2951874513",
+  "mod": "fb_revised_wildlife",
+  "nom": "FB's Revised Wildlife"
+ },
+ {
+  "id": "2898331967",
+  "mod": "trainzack_better_instruments",
+  "nom": "Better Instruments"
+ },
+ {
+  "id": "3133760989",
+  "mod": "niemst_grind_bones_and_shells_into_flux",
+  "nom": "Grind bones and shells into flux (and more)"
+ },
+ {
+  "id": "2904154781",
+  "mod": "fantastic_trees",
+  "nom": "Fantastic Trees"
+ },
+ {
+  "id": "3008203329",
+  "mod": "better_birch_trees",
+  "nom": "Better Birch Trees"
+ },
+ {
+  "id": "2908779064",
+  "mod": "detailed_environment",
+  "nom": "Detailed Landscapes"
+ },
+ {
+  "id": "2921238107",
+  "mod": "lightly_detailed_grass",
+  "nom": "Lightly Detailed Grass"
+ },
+ {
+  "id": "2900381145",
+  "mod": "soft_hills",
+  "nom": "Rounded Hills"
+ },
+ {
+  "id": "2951182373",
+  "mod": "ketaros_stonesvariations",
+  "nom": "Ketaros Stones Variations"
+ },
+ {
+  "id": "2899775969",
+  "mod": "deon_placeholder_seeds",
+  "nom": "Deons Plant Graphics"
+ },
+ {
+  "id": "2919041302",
+  "mod": "shaped_gloves",
+  "nom": "Shaped Gloves"
+ },
+ {
+  "id": "2898589374",
+  "mod": "audible_alerts",
+  "nom": "Audible Alerts"
+ },
+ {
+  "id": "3711496671",
+  "mod": "military-reequip",
+  "nom": "Military Reequip"
+ },
+ {
+  "id": "3094095525",
+  "mod": "advanced_agriculture",
+  "nom": "Advanced Agriculture"
+ },
+ {
+  "id": "3094095992",
+  "mod": "advanced_orchards",
+  "nom": "Advanced Orchards"
+ },
+ {
+  "id": "3705699303",
+  "mod": "clickable_happiness_overlay",
+  "nom": "Clickable Happiness Overlay"
+ },
+ {
+  "id": "2997006603",
+  "mod": "soundsense_original",
+  "nom": "SoundSense Originals"
+ },
+ {
+  "id": "3620781652",
+  "mod": "deon_earthen_ui",
+  "nom": "Earthen interface (UI)"
+ },
+ {
+  "id": "3444553321",
+  "mod": "Skilled_Animals_&_Megabeasts",
+  "nom": "Skilled Animals & Megabeasts"
+ },
+ {
+  "id": "3447233752",
+  "mod": "SA&M_FFF",
+  "nom": "SA&M - Fantastic Fantasy Fortress"
+ },
+ {
+  "id": "2919940183",
+  "mod": "Vanilla_Sun_Elves_Playable",
+  "nom": "Vanilla Sun Elves Expanded Playable"
+ },
+ {
+  "id": "2917231690",
+  "mod": "Vanilla_Moon_Elves_Playable",
+  "nom": "Vanilla Moon Elves Expanded Playable"
+ },
+ {
+  "id": "2921328233",
+  "mod": "Vanilla_Wood_Elves",
+  "nom": "Vanilla Wood Elves Expanded"
+ },
+ {
+  "id": "2923379473",
+  "mod": "Vanilla_Drow",
+  "nom": "Vanilla Drow Expanded Playable"
+ },
+ {
+  "id": "2925807863",
+  "mod": "Vanilla_Mountain_Orc",
+  "nom": "Vanilla Mountain Orc Expanded"
+ },
+ {
+  "id": "2915655286",
+  "mod": "better_vampires",
+  "nom": "Better Vampires"
+ },
+ {
+  "id": "2904185514",
+  "mod": "meteorite",
+  "nom": "Meteorite"
+ },
+ {
+  "id": "3044707015",
+  "mod": "cave_tree_farming_funglings",
+  "nom": "Cave Tree Farming"
+ },
+ {
+  "id": "3411311606",
+  "mod": "advanced_botanical_variety",
+  "nom": "advanced_botanical_variety"
+ },
+ {
+  "id": "3412122650",
+  "mod": "advanced_botanical_orchards",
+  "nom": "advanced_botanical_orchards"
+ },
+ {
+  "id": "2916078106",
+  "mod": "vampire_variants",
+  "nom": "vampire_variants"
+ },
+ {
+  "id": "3642982349",
+  "mod": "temple_rituals",
+  "nom": "temple_rituals"
+ },
+ {
+  "id": "3802396587",
+  "mod": "Decoration_Emporium",
+  "nom": "Decoration Emporium"
+ },
+ {
+  "id": "3216949660",
+  "mod": "fantastic_trees_advanced_orchards_patch",
+  "nom": "Fantastic Trees and Advanced Orchards Patch"
+ },
+ {
+  "id": "3532363345",
+  "mod": "loire_multihaul",
+  "nom": "MultiHaul"
+ },
+ {
+  "id": "3841490386",
+  "mod": "tradfr",
+  "nom": "PGM"
+ }
+]

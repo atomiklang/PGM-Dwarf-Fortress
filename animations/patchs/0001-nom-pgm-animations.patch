@@ -1,0 +1,110 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..93ab2b7
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,3 @@
++project(pgm-animations)
++dfhack_plugin(pgm-animations pgm-motion.cpp LINK_LIBRARIES lua)
++target_include_directories(pgm-animations PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SDL2_INCLUDE_DIRS})
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index d23e998..ae98a55 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -46,7 +46,7 @@
+ 
+ using namespace DFHack;
+ 
+-DFHACK_PLUGIN("pgm-motion");
++DFHACK_PLUGIN("pgm-animations");
+ DFHACK_PLUGIN_IS_ENABLED(is_enabled);
+ 
+ REQUIRE_GLOBAL(gps);
+@@ -913,7 +913,7 @@ bool load_sdl(color_ostream &out) {
+ #define bind(name, target)                                                                         \
+     target = reinterpret_cast<decltype(target)>(LookupPlugin(sdl_handle, #name));                  \
+     if (target == nullptr) {                                                                       \
+-        out.printerr("pgm-motion: SDL2 function unavailable: " #name "\n");                   \
++        out.printerr("pgm-animations: SDL2 function unavailable: " #name "\n");                   \
+         clear_sdl_bindings();                                                                      \
+         return false;                                                                              \
+     }
+@@ -943,7 +943,7 @@ void reset_state() {
+ 
+ command_result status_command(color_ostream &out, std::vector<std::string> &parameters) {
+     if (parameters.empty()) {
+-        out.print("pgm-motion: {}\n", is_enabled ? "enabled" : "disabled");
++        out.print("pgm-animations: {}\n", is_enabled ? "enabled" : "disabled");
+         out.print("sprite flipping: {}\n", flip_enabled ? "on" : "off");
+         out.print("lower z-level animation: {}\n", zlevel_enabled ? "on" : "off");
+         {std::lock_guard<std::mutex> lock(work_mutex);
+@@ -955,7 +955,7 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+         work_enabled=parameters[1]=="on";
+         {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();}
+         if(gps)++gps->force_full_display_count;
+-        out.print("pgm-motion: body-only work experiment {}\n",work_enabled ? "on" : "off");
++        out.print("pgm-animations: body-only work experiment {}\n",work_enabled ? "on" : "off");
+         return CR_OK;
+     }
+     if (parameters[0] == "flip") {
+@@ -971,14 +971,14 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+             flip_enabled = true;
+             if (gps != nullptr)
+                 ++gps->force_full_display_count;
+-            out.print("pgm-motion: sprite flipping enabled\n");
++            out.print("pgm-animations: sprite flipping enabled\n");
+             return CR_OK;
+         }
+         if (parameters.size() == 2 && parameters[1] == "off") {
+             flip_enabled = false;
+             if (gps != nullptr)
+                 ++gps->force_full_display_count;
+-            out.print("pgm-motion: sprite flipping disabled\n");
++            out.print("pgm-animations: sprite flipping disabled\n");
+             return CR_OK;
+         }
+         return CR_WRONG_USAGE;
+@@ -996,7 +996,7 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+             return CR_WRONG_USAGE;
+         if (gps != nullptr)
+             ++gps->force_full_display_count;
+-        out.print("pgm-motion: lower z-level animation {}\n",
++        out.print("pgm-animations: lower z-level animation {}\n",
+                   zlevel_enabled ? "enabled" : "disabled");
+         return CR_OK;
+     }
+@@ -1006,7 +1006,7 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+ } // namespace
+ 
+ DFhackCExport command_result plugin_init(color_ostream &, std::vector<PluginCommand> &commands) {
+-    commands.emplace_back("pgm-motion", "Smoothly animate movement in the fortress viewport.",
++    commands.emplace_back("pgm-animations", "Smoothly animate movement in the fortress viewport.",
+                           status_command);
+     return CR_OK;
+ }
+@@ -1017,14 +1017,14 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+     if (enable) {
+         auto *other=Core::getInstance().getPluginManager()->getPluginByName("smooth-movement");
+         if (other && other->is_enabled()) {
+-            out.printerr("Disable official smooth-movement before testing pgm-motion.\n");
++            out.printerr("Disable official smooth-movement before enabling pgm-animations.\n");
+             return CR_FAILURE;
+         }
+         reset_state();
+         if (!load_sdl(out))
+             return CR_FAILURE;
+         if (!INTERPOSE_HOOK(renderer_hook, update_all).apply()) {
+-            out.printerr("pgm-motion: could not hook the 2D renderer\n");
++            out.printerr("pgm-animations: could not hook the 2D renderer\n");
+             clear_sdl_bindings();
+             return CR_FAILURE;
+         }
+@@ -1036,7 +1036,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+             ++gps->force_full_display_count;
+     }
+     is_enabled = enable;
+-    out.print("pgm-motion: {}\n", enable ? "enabled" : "disabled");
++    out.print("pgm-animations: {}\n", enable ? "enabled" : "disabled");
+     return CR_OK;
+ }
+ 

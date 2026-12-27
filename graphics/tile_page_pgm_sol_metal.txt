@@ -1,0 +1,8 @@
+tile_page_pgm_sol_metal
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_SOL_METAL]
+	[FILE:images/pgm_sol_metal.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM:1:1]

@@ -1,0 +1,1 @@
+{ "name": "pgm-installateur", "productName": "PGM", "version": "2.0.0", "private": true, "description": "Installateur de PGM pour Dwarf Fortress", "author": "Atomiklang", "main": "fenetre/main.js", "scripts": { "test": "node --test tests/" } }

@@ -1,0 +1,35 @@
+PGM for Dwarf Fortress
+Copyright (c) 2026 Atomiklang
+https://github.com/atomiklang/PGM-Dwarf-Fortress
+
+In short: use it, modify it, share it, freely. Just credit Atomiklang and keep this notice.
+En bref : utilisez-le, modifiez-le, partagez-le librement. Creditez seulement Atomiklang et gardez cette notice.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+What this licence covers: the original work of PGM.
+It does not relicense the work of others, which keeps its own licence. See CREDITS.md.
+- Interface sheets by Trainzack (Interface Tweaks 1.6): CC BY-SA 4.0, see CREDITS-INTERFACE.txt.
+- Dynamic lighting by Luca Sammartino: MIT, see CREDITS-lumieres.txt.
+- Sprites recoloured from Dwarf Fortress belong to Bay 12 Games and Kitfox Games.
+- Domestic animal graphics by ryno and mcnuggy are not included: they come from their own mod,
+  https://steamcommunity.com/sharedfiles/filedetails/?id=3072627813

@@ -1,0 +1,6 @@
+# PGM : pose par l'installateur, ne pas modifier (remplace a chaque mise a jour)
+tradfr/socle
+pgm-worldmap-auto on
+keybinding add Ctrl-F6@dwarfmode "tradfr-quetes"
+keybinding add Ctrl-F7@dwarfmode "tradfr-touches afficher"
+keybinding add Ctrl-F8 tradfr-fps

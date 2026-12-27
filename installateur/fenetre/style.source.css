@@ -1,0 +1,20 @@
+@import "tailwindcss" source(none);
+@source "./index.html";
+@source "./ui.js";
+@theme {
+  --color-*: initial;
+  --color-fond: #1c1714; --color-fond2: #241c17; --color-bord: #3a2d22; --color-bord2: #6b5038;
+  --color-creme: #f3e9dc; --color-sable: #c9b8a3; --color-poussiere: #a8967f;
+  --color-orange: #d9822b; --color-mousse: #8fbf6a; --color-ambre: #e6b450; --color-brique: #e8735a;
+  --font-sans: "Segoe UI", system-ui, "Noto Sans", sans-serif;
+}
+@layer components {
+  .btn { @apply cursor-pointer rounded-lg border border-bord2 bg-fond2 px-5 py-2.5 text-creme transition-colors hover:border-orange; }
+  .btn-fort { @apply border-orange bg-orange font-semibold text-fond hover:brightness-110; }
+  .btn-danger { @apply border-brique bg-brique font-semibold text-fond hover:brightness-110; }
+  .btn-lien { @apply cursor-pointer rounded px-1 text-sm whitespace-nowrap text-orange underline-offset-4 hover:underline; }
+  button:focus-visible { @apply outline-2 outline-offset-2 outline-creme; }
+}
+html { color-scheme: dark; }
+main { scrollbar-width: thin; scrollbar-color: #6b5038 transparent; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

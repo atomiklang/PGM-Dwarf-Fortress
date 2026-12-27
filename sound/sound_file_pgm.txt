@@ -1,0 +1,9 @@
+sound_file_pgm
+
+[OBJECT:SOUND_FILE]
+
+[SOUND_FILE:PGM_ALERTE_PRIO]
+	[FILE:pgm_alerte_prio.ogg]
+
+[SOUND_FILE:PGM_ALERTE_COMBAT]
+	[FILE:pgm_alerte_combat.ogg]

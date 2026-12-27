@@ -1,0 +1,8 @@
+tile_page_pgm_universite
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_UNIVERSITE]
+	[FILE:images/pgm_universite.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:672:192]

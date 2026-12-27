@@ -1,0 +1,164 @@
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index 4fc8e27..dc98514 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -15,6 +15,7 @@
+ #include <tuple>
+ #include <mutex>
+ #include <atomic>
++#include <memory>
+ 
+ #include <SDL_render.h>
+ 
+@@ -66,6 +67,9 @@ using tile_coverage = std::set<df::coord2d>;
+ // Renderer state. A separate simulation-thread snapshot reads supported jobs
+ // without changing units, jobs, equipment, or world state.
+ decltype(&SDL_RenderGeometry) render_geometry = nullptr;
++decltype(&SDL_RenderSetClipRect) set_clip_rect = nullptr;
++decltype(&SDL_RenderGetClipRect) get_clip_rect = nullptr;
++decltype(&SDL_RenderIsClipEnabled) is_clip_enabled = nullptr;
+ decltype(&SDL_ConvertSurfaceFormat) convert_surface_format = nullptr;
+ 
+ constexpr int pick_width=32, pick_height=32;
+@@ -132,7 +136,8 @@ std::atomic<bool> work_enabled{true};
+ std::mutex work_mutex;
+ using work_key=std::tuple<int,int,int>;
+ std::map<work_key,pgm_motion::pose> work_poses;
+-std::map<work_key,tool_anim> pick_poses;
++// remplacée d'un bloc par le fil de simulation ; le rendu ne copie que le pointeur
++std::shared_ptr<const std::map<work_key,tool_anim>> pick_poses=std::make_shared<const std::map<work_key,tool_anim>>();
+ std::atomic<bool> pick_mode{false};
+ // banc / images de présentation : fait faire un geste d'outil à tous les nains immobiles (-1 = arrêt)
+ std::atomic<int> demo_row{-1};
+@@ -531,7 +536,7 @@ void draw_proxy(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+                                destination, proxy.mirrored);
+ }
+ 
+-void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
++void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy, df::graphic_viewportst *vp) {
+     const auto &t = proxy.pick;
+     if (t.phase < 0.f || t.row < 0 || t.row >= pgm_motion::RANGEES_ARMES || !native_tool_loaded[t.row]) return;
+     const auto &native_pick = native_tools[t.row];
+@@ -571,9 +576,20 @@ void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+         quad(ex,ey,scale,scale,{255,236,150,255});
+         quad(ex-sens*2.f*scale,ey+2.f*scale,scale,scale,{255,190,80,255});
+     }
+-    if (!vertices.empty())
+-        render_geometry(static_cast<SDL_Renderer *>(renderer->sdl_renderer),nullptr,
+-                        vertices.data(),int(vertices.size()),nullptr,0);
++    if (vertices.empty()) return;
++    auto *sdl = static_cast<SDL_Renderer *>(renderer->sdl_renderer);
++    SDL_Rect avant{}; const bool avait = is_clip_enabled(sdl) == SDL_TRUE;
++    if (avait) get_clip_rect(sdl, &avant);
++    const int x0 = int(tile_pixel(0,renderer->origin_x,zoom)), y0 = int(tile_pixel(0,renderer->origin_y,zoom));
++    SDL_Rect vue{x0, y0, int(tile_pixel(vp->dim_x,renderer->origin_x,zoom))-x0, int(tile_pixel(vp->dim_y,renderer->origin_y,zoom))-y0};
++    if (avait) {   // intersection à la main : les fonctions SDL sont liées au lancement, une par une
++        const int l=std::max(vue.x,avant.x), t=std::max(vue.y,avant.y);
++        const int r=std::min(vue.x+vue.w,avant.x+avant.w), b=std::min(vue.y+vue.h,avant.y+avant.h);
++        vue={l,t,std::max(0,r-l),std::max(0,b-t)};
++    }
++    set_clip_rect(sdl, &vue);
++    render_geometry(sdl,nullptr,vertices.data(),int(vertices.size()),nullptr,0);
++    set_clip_rect(sdl, avait ? &avant : nullptr);
+ }
+ 
+ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+@@ -735,10 +751,11 @@ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+     }
+ 
+     std::map<work_key,pgm_motion::pose> frame_work;
+-    std::map<work_key,tool_anim> frame_picks;
++    std::shared_ptr<const std::map<work_key,tool_anim>> frame_picks_ptr;
+     if (work_enabled && vp==gps->main_viewport) {
+-        std::lock_guard<std::mutex> lock(work_mutex);frame_work=work_poses;frame_picks=pick_poses;
++        std::lock_guard<std::mutex> lock(work_mutex);frame_work=work_poses;frame_picks_ptr=pick_poses;
+     }
++    const auto &frame_picks=*frame_picks_ptr;
+     // A creature that has stopped still needs its mirrored sprite painted each
+     // frame. Otherwise the engine repaints it natively and the two orientations
+     // alternate between steps. A fragment's tile is its anchor minus the layer's
+@@ -880,7 +897,7 @@ void draw_interpolation_stages(df::renderer_2d_base *renderer, df::graphic_viewp
+         const auto group = static_cast<visual_render_group>(index);
+         if (group == visual_render_group::main)
+             for (const render_proxy &proxy : proxies)
+-                draw_pick(renderer, proxy);   // outil derrière le nain
++                draw_pick(renderer, proxy, vp);   // outil derrière le nain
+         for (const render_proxy &proxy : proxies)
+             if (get_visual_render_group(proxy.layer) == group)
+                 draw_proxy(renderer, proxy);
+@@ -1018,6 +1035,9 @@ bool load_sdl(color_ostream &out) {
+         return false;                                                                              \
+     }
+     bind(SDL_RenderGeometry, render_geometry);
++    bind(SDL_RenderSetClipRect, set_clip_rect);
++    bind(SDL_RenderGetClipRect, get_clip_rect);
++    bind(SDL_RenderIsClipEnabled, is_clip_enabled);
+     bind(SDL_ConvertSurfaceFormat, convert_surface_format);
+     load_pick_pixels();
+     bind(SDL_RenderCopyF, render_copy_f);
+@@ -1042,7 +1062,7 @@ void reset_state() {
+     flip_enabled = false;
+     zlevel_enabled = false;
+     work_enabled=true;
+-    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses.clear();}
++    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses=std::make_shared<const std::map<work_key,tool_anim>>();}
+ }
+ 
+ command_result status_command(color_ostream &out, std::vector<std::string> &parameters) {
+@@ -1068,13 +1088,13 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+     if (parameters[0] == "pick") {
+         if (parameters.size()!=2 || (parameters[1]!="on" && parameters[1]!="off")) return CR_WRONG_USAGE;
+         pick_mode = parameters[1]=="on";
+-        {std::lock_guard<std::mutex> lock(work_mutex);pick_poses.clear();}
++        {std::lock_guard<std::mutex> lock(work_mutex);pick_poses=std::make_shared<const std::map<work_key,tool_anim>>();}
+         return CR_OK;
+     }
+     if (parameters[0] == "work") {
+         if(parameters.size()!=2 || (parameters[1]!="on" && parameters[1]!="off"))return CR_WRONG_USAGE;
+         work_enabled=parameters[1]=="on";
+-        {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses.clear();}
++        {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses=std::make_shared<const std::map<work_key,tool_anim>>();}
+         if(gps)++gps->force_full_display_count;
+         out.print("pgm-animations: body-only work experiment {}\n",work_enabled ? "on" : "off");
+         return CR_OK;
+@@ -1166,12 +1186,14 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+     std::map<work_key,pgm_motion::pose> next;
+     std::map<work_key,tool_anim> next_picks;
+     const bool pick_on=pick_mode.load();
++    std::map<work_key,int> par_case;
+     auto *w=df::global::world;auto *p=df::global::plotinfo;
+     if(is_enabled && work_enabled && w && p && !(df::global::pause_state && *df::global::pause_state)) {
+         const int fc=int(w->frame_counter);
+         for(auto *u:w->units.active) {
+             if(!u || !Units::isAlive(u))continue;
+             const work_key key{u->pos.x,u->pos.y,u->pos.z};
++            ++par_case[key];
+             // v24 : attaque (toutes créatures, ennemis compris)
+             bool attaque=false;int dir_att=1;
+             for(auto *a:u->actions) if(a && a->type==df::unit_action_type::Attack){
+@@ -1183,10 +1205,11 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                 next[key]=pgm_motion::attacking(ph,dir_att);
+                 if (pick_on) for (auto *inv : u->inventory)
+                     if (inv && inv->mode==df::inv_item_role_type::Weapon) {
+-                        if (auto *wi = virtual_cast<df::item_weaponst>(inv->item))
+-                            if (wi->subtype) { const int r=pgm_motion::rangee_outil(wi->subtype->id);
+-                                if (r>=0) next_picks[key]={float(ph),r,pgm_motion::AMPLEUR_ARME};
+-                                break; } }
++                        auto *wi = virtual_cast<df::item_weaponst>(inv->item);
++                        if (wi && wi->subtype) { const int r=pgm_motion::rangee_outil(wi->subtype->id);
++                            if (r>=0) next_picks[key]={float(ph),r,pgm_motion::AMPLEUR_ARME}; }
++                        break;   // première arme tenue seulement
++                    }
+                 continue; }
+             if(u->race!=p->race_id)continue;
+             const bool immobile = !u->path.dest.isValid() || u->path.dest==u->pos;
+@@ -1247,7 +1270,8 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+             if(!j){ next[key]=pgm_motion::idle(double((fc+u->id*13)%160)/160); }
+         }
+     }
+-    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.swap(next);pick_poses.swap(next_picks);}
++    for (const auto &[k,n] : par_case) if (n>1) next_picks.erase(k);
++    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.swap(next);pick_poses=std::make_shared<const std::map<work_key,tool_anim>>(std::move(next_picks));}
+     return CR_OK;
+ }
+ 

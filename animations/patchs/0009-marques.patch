@@ -1,0 +1,365 @@
+diff --git b/marques.h b/marques.h
+new file mode 100644
+index 0000000..9315b2b
+--- /dev/null
++++ b/marques.h
+@@ -0,0 +1,151 @@
++// PGM — marques posées sur la carte par les scripts : cercles sous les soldats, trajets, patrouille, cadre de
++// sélection. Calcul pur, sans DFHack ni SDL, testé par test_marques.cpp. Aucune image du jeu n'est modifiée :
++// ce ne sont que des traits à bords adoucis, ajoutés par-dessus.
++#pragma once
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace pgm_marques {
++struct point { float x = 0, y = 0; };
++struct bout { int id = -1; int x = 0, y = 0; };   // id -1 : case fixe ; sinon créature, sur sa case
++struct marque { char genre = 0; int style = 1; bout a, b; point c1, c2; };
++struct couleur { uint8_t r, g, b, a; };
++struct sommet { float x, y; couleur c; };
++
++inline couleur couleur_de(int style) {
++    switch (style) {
++        case 2: return {255, 84, 60, 255};
++        case 3: return {255, 214, 92, 230};
++        case 4: return {190, 240, 130, 120};
++        case 5: return {255, 110, 80, 130};
++        case 6: return {240, 240, 230, 230};
++        default: return {190, 240, 130, 255};
++    }
++}
++
++// Lignes : C id x y style | P x y style | L style id x y id x y | R x1 y1 x2 y2 (millièmes de case).
++// Une ligne mal formée est ignorée.
++inline std::vector<marque> lire(const std::string &texte, size_t maximum = 600) {
++    std::vector<marque> r;
++    std::istringstream lignes(texte);
++    std::string l;
++    while (r.size() < maximum && std::getline(lignes, l)) {
++        std::istringstream s(l);
++        marque m;
++        s >> m.genre;
++        if (m.genre == 'C') s >> m.a.id >> m.a.x >> m.a.y >> m.style;
++        else if (m.genre == 'P') s >> m.a.x >> m.a.y >> m.style;
++        else if (m.genre == 'L') s >> m.style >> m.a.id >> m.a.x >> m.a.y >> m.b.id >> m.b.x >> m.b.y;
++        else if (m.genre == 'R') {
++            s >> m.c1.x >> m.c1.y >> m.c2.x >> m.c2.y;
++            for (point *p : {&m.c1, &m.c2}) *p = {p->x / 1000, p->y / 1000};
++        }
++        else continue;
++        if (!s.fail()) r.push_back(m);
++    }
++    return r;
++}
++
++class trace {
++public:
++    std::vector<sommet> sommets;
++
++    // Trait à bords adoucis (un pixel de fondu de chaque côté).
++    void trait(const std::vector<point> &p, bool ferme, float largeur, couleur c) {
++        const size_t n = p.size();
++        if (n < 2) return;
++        std::vector<point> normale(n);
++        for (size_t i = 0; i < n; ++i) {
++            const point &avant = p[i ? i - 1 : (ferme ? n - 1 : 0)], &apres = p[i + 1 < n ? i + 1 : (ferme ? 0 : n - 1)];
++            const float dx = apres.x - avant.x, dy = apres.y - avant.y, d = std::hypot(dx, dy);
++            normale[i] = d > 0 ? point{-dy / d, dx / d} : point{0, 0};
++        }
++        couleur vide = c;
++        vide.a = 0;
++        const float h = largeur / 2, bords[4] = {-h - 1, -h, h, h + 1};
++        for (size_t i = 0; i + 1 < n + (ferme ? 1 : 0); ++i) {
++            const size_t j = (i + 1) % n;
++            for (int k = 0; k < 3; ++k) {
++                const couleur c1 = k == 0 ? vide : c, c2 = k == 2 ? vide : c;
++                const auto au = [&](size_t q, float e, couleur x) {
++                    return sommet{p[q].x + normale[q].x * e, p[q].y + normale[q].y * e, x};
++                };
++                const sommet s1 = au(i, bords[k], c1), s2 = au(j, bords[k], c1), s3 = au(i, bords[k + 1], c2), s4 = au(j, bords[k + 1], c2);
++                sommets.insert(sommets.end(), {s1, s2, s3, s3, s2, s4});
++            }
++        }
++    }
++    // Le même trait sur un liseré sombre : lisible sur l'herbe claire comme la nuit.
++    void trait_lisible(const std::vector<point> &p, bool ferme, float largeur, couleur c) {
++        trait(p, ferme, largeur + 1.5f, {10, 14, 8, uint8_t(c.a * 0.45f)});
++        trait(p, ferme, largeur, c);
++    }
++    void ellipse(point centre, float rx, float ry, float largeur, couleur c) {
++        std::vector<point> p;
++        const int n = 36;
++        for (int i = 0; i < n; ++i) {
++            const float t = 6.2831853f * i / n;
++            p.push_back({centre.x + rx * std::cos(t), centre.y + ry * std::sin(t)});
++        }
++        trait_lisible(p, true, largeur, c);
++    }
++    void rectangle(point a, point b, couleur c) {
++        const sommet s1{a.x, a.y, c}, s2{b.x, a.y, c}, s3{a.x, b.y, c}, s4{b.x, b.y, c};
++        sommets.insert(sommets.end(), {s1, s2, s3, s3, s2, s4});
++    }
++};
++
++// position(bout) : case affichée de la créature (elle glisse) ou case fixe, en cases de la vue.
++// origine : pixel du coin de la vue ; taille : pixels par case ; vue : case du coin (pour le cadre).
++template <typename Position>
++std::vector<sommet> dessiner(const std::vector<marque> &marques, Position position, point origine, float taille, point vue) {
++    trace t;
++    const float fin = std::max(1.2f, taille / 26.f);
++    const auto pied = [&](const bout &b) {   // centre du cercle pour une créature, centre de la case sinon
++        const point p = position(b);
++        return point{origine.x + (p.x + .5f) * taille, origine.y + (p.y + (b.id >= 0 ? .84f : .5f)) * taille};
++    };
++    for (const marque &m : marques) if (m.genre == 'L') {
++        const couleur c = couleur_de(m.style);
++        point a = pied(m.a), b = pied(m.b);
++        const float d = std::hypot(b.x - a.x, b.y - a.y);
++        if (d < taille * .6f) continue;
++        const point u{(b.x - a.x) / d, (b.y - a.y) / d};
++        // le trait part du bord du cercle, pas de son centre
++        const float ra = m.a.id >= 0 ? .46f * taille / std::sqrt(u.x * u.x + u.y * u.y * 5.9f) : .24f * taille;
++        const float rb = m.b.id >= 0 ? .46f * taille / std::sqrt(u.x * u.x + u.y * u.y * 5.9f) : (m.style == 4 ? 0 : .24f * taille);
++        if (d <= ra + rb + 2) continue;
++        a = {a.x + u.x * ra, a.y + u.y * ra};
++        b = {b.x - u.x * rb, b.y - u.y * rb};
++        t.trait_lisible({a, b}, false, fin, c);
++        if (m.style == 3) {   // patrouille : une pointe au milieu donne le sens
++            const point o{(a.x + b.x) / 2, (a.y + b.y) / 2};
++            const float e = taille * .2f;
++            t.trait_lisible({{o.x - u.x * e - u.y * e, o.y - u.y * e + u.x * e}, {o.x + u.x * e * .4f, o.y + u.y * e * .4f}}, false, fin, c);
++            t.trait_lisible({{o.x - u.x * e + u.y * e, o.y - u.y * e - u.x * e}, {o.x + u.x * e * .4f, o.y + u.y * e * .4f}}, false, fin, c);
++        } else if (m.b.id < 0) {
++            t.ellipse(b, taille * .13f, taille * .09f, fin, c);
++        }
++    }
++    for (const marque &m : marques) {
++        if (m.genre == 'C') t.ellipse(pied(m.a), taille * .46f, taille * .19f, fin * 1.25f, couleur_de(m.style));
++        else if (m.genre == 'P') {
++            t.ellipse(pied(m.a), taille * .22f, taille * .22f, fin * 1.25f, couleur_de(m.style));
++            t.ellipse(pied(m.a), taille * .05f, taille * .05f, fin * 1.25f, couleur_de(m.style));
++        } else if (m.genre == 'R') {
++            const point a{origine.x + (std::min(m.c1.x, m.c2.x) - vue.x) * taille, origine.y + (std::min(m.c1.y, m.c2.y) - vue.y) * taille};
++            const point b{origine.x + (std::max(m.c1.x, m.c2.x) - vue.x) * taille, origine.y + (std::max(m.c1.y, m.c2.y) - vue.y) * taille};
++            t.rectangle(a, b, {190, 240, 130, 26});
++            t.trait_lisible({a, {b.x, a.y}}, false, fin, couleur_de(1));
++            t.trait_lisible({{b.x, a.y}, b}, false, fin, couleur_de(1));
++            t.trait_lisible({b, {a.x, b.y}}, false, fin, couleur_de(1));
++            t.trait_lisible({{a.x, b.y}, a}, false, fin, couleur_de(1));
++        }
++    }
++    return std::move(t.sommets);
++}
++} // namespace pgm_marques
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index 7a5fa92..1a99af7 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -24,6 +24,11 @@
+ #include "PluginManager.h"
+ #include "VTableInterpose.h"
+ 
++#include "DataFuncs.h"
++#include "LuaTools.h"
++#include "PluginLua.h"
++#include "marques.h"
++
+ #include "modules/DFSDL.h"
+ #include "modules/Units.h"
+ 
+@@ -99,6 +104,8 @@ void load_pick_pixels() {
+     DFSDL_FreeSurface(rgba);
+ }
+ 
++decltype(&SDL_SetRenderDrawBlendMode) set_blend_mode = nullptr;
++decltype(&SDL_GetRenderDrawBlendMode) get_blend_mode = nullptr;
+ decltype(&SDL_RenderCopyF) render_copy_f = nullptr;
+ decltype(&SDL_RenderCopyExF) render_copy_ex_f = nullptr;
+ decltype(&SDL_RenderFillRect) render_fill_rect = nullptr;
+@@ -1013,17 +1020,82 @@ struct renderer_hook : df::renderer_2d_base {
+ 
+ IMPLEMENT_VMETHOD_INTERPOSE(renderer_hook, update_all);
+ 
++// PGM (volet 13) : marques des scripts. Posées par le fil du jeu juste après le dessin de la carte, avec la vue de
++// cette image ; dessinées par le fil de rendu à la position lissée des créatures.
++struct marques_posees { std::vector<pgm_marques::marque> liste; int x = 0, y = 0, z = 0; uint32_t quand = 0; };
++std::mutex marques_mutex;
++marques_posees marques_courantes;   // protégé par marques_mutex
++constexpr uint32_t marques_duree_ms = 400;   // un menu ouvert cesse d'en poser : elles s'effacent
++df::coord2d marques_origine;        // origine de la carte pendant son dessin (fil de rendu seulement)
++bool marques_carte = false;
++
++void dessiner_marques(df::renderer_2d_base *renderer) {
++    marques_posees m;
++    {
++        std::lock_guard<std::mutex> lock(marques_mutex);
++        m = marques_courantes;
++    }
++    auto *vp = gps ? gps->main_viewport : nullptr;
++    if (m.liste.empty() || !viewport_readable(vp) || renderer->sdl_renderer == nullptr) return;
++    if (Core::getInstance().p->getTickCount() - m.quand > marques_duree_ms) return;
++    const int zoom = renderer->viewport_zoom_factor;
++    const auto position = [&](const pgm_marques::bout &b) {
++        const int x = b.x - m.x, y = b.y - m.y;
++        if (b.id >= 0) {
++            const auto mv = animation_manager.get_movement(vp, viewport_visual_layer::center, x, y);
++            if (mv.active)
++                return pgm_marques::point{mv.source.x + (x - mv.source.x) * mv.progress, mv.source.y + (y - mv.source.y) * mv.progress};
++        }
++        return pgm_marques::point{float(x), float(y)};
++    };
++    const auto traits = pgm_marques::dessiner(m.liste, position, {float(marques_origine.x), float(marques_origine.y)},
++                                              float(tile_size(zoom)), {float(m.x), float(m.y)});
++    std::vector<SDL_Vertex> v;
++    v.reserve(traits.size());
++    for (const auto &s : traits) v.push_back({{s.x, s.y}, {s.c.r, s.c.g, s.c.b, s.c.a}, {}});
++    auto *sdl = static_cast<SDL_Renderer *>(renderer->sdl_renderer);
++    SDL_Rect avant{};
++    const bool avait = is_clip_enabled(sdl) == SDL_TRUE;
++    if (avait) get_clip_rect(sdl, &avant);
++    const SDL_Rect vue{marques_origine.x, marques_origine.y, vp->dim_x * tile_size(zoom), vp->dim_y * tile_size(zoom)};
++    SDL_BlendMode melange = SDL_BLENDMODE_NONE;
++    get_blend_mode(sdl, &melange);
++    set_blend_mode(sdl, SDL_BLENDMODE_BLEND);
++    set_clip_rect(sdl, &vue);
++    render_geometry(sdl, nullptr, v.data(), int(v.size()), nullptr, 0);
++    set_clip_rect(sdl, avait ? &avant : nullptr);
++    set_blend_mode(sdl, melange);
++}
++
++struct marques_hook : df::renderer_2d_base {
++    typedef df::renderer_2d_base interpose_base;
++    DEFINE_VMETHOD_INTERPOSE(void, update_all, ()) {
++        {
++            std::lock_guard<std::mutex> lock(rendu_mutex);
++            if (rendu_pret && marques_carte) dessiner_marques(this);
++            marques_carte = false;
++        }
++        INTERPOSE_NEXT(update_all)();
++    }
++};
++// Après pgm-lumieres (-100) : les marques restent lisibles la nuit, et l'interface passe par-dessus.
++IMPLEMENT_VMETHOD_INTERPOSE_PRIO(marques_hook, update_all, -200);
++
+ void renderer_hook::interpose_fn_update_all() {
+     // update_all is the existing UI stage, so world correction must run first.
+     {
+         std::lock_guard<std::mutex> lock(rendu_mutex);
+         if (rendu_pret) render_interpolated_world(this);
++        marques_origine = df::coord2d(origin_x, origin_y);   // pgm-lumieres la remet en place avant les marques
++        marques_carte = true;
+     }
+     INTERPOSE_NEXT(update_all)();
+ }
+ 
+ void clear_sdl_bindings() {
+     render_geometry = nullptr;
++    set_blend_mode = nullptr;
++    get_blend_mode = nullptr;
+     convert_surface_format = nullptr;
+     render_copy_f = nullptr;
+     render_copy_ex_f = nullptr;
+@@ -1047,6 +1119,8 @@ bool load_sdl(color_ostream &out) {
+     bind(SDL_RenderGetClipRect, get_clip_rect);
+     bind(SDL_RenderIsClipEnabled, is_clip_enabled);
+     bind(SDL_ConvertSurfaceFormat, convert_surface_format);
++    bind(SDL_SetRenderDrawBlendMode, set_blend_mode);
++    bind(SDL_GetRenderDrawBlendMode, get_blend_mode);
+     load_pick_pixels();
+     bind(SDL_RenderCopyF, render_copy_f);
+     bind(SDL_RenderCopyExF, render_copy_ex_f);
+@@ -1058,6 +1132,7 @@ bool load_sdl(color_ostream &out) {
+ }
+ 
+ void reset_state() {
++    { std::lock_guard<std::mutex> lock(marques_mutex); marques_courantes = {}; }
+     demo_row = -1; pick_mode = false;   // relecture : rien ne survit à l'arrêt
+     animation_manager = visual_animation_manager();
+     previous_coverage.clear();
+@@ -1073,6 +1148,18 @@ void reset_state() {
+     {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses=std::make_shared<const std::map<work_key,tool_anim>>();}
+ }
+ 
++// Appelée par le module « escouades » à chaque image. Faux : module éteint, au script de dessiner autrement.
++bool marques(std::string texte) {
++    if (!is_enabled) return false;
++    marques_posees m;
++    m.liste = pgm_marques::lire(texte);
++    m.x = window_x ? *window_x : 0; m.y = window_y ? *window_y : 0; m.z = window_z ? *window_z : 0;
++    m.quand = Core::getInstance().p->getTickCount();
++    std::lock_guard<std::mutex> lock(marques_mutex);
++    std::swap(marques_courantes, m);
++    return true;
++}
++
+ command_result status_command(color_ostream &out, std::vector<std::string> &parameters) {
+     if (parameters.empty()) {
+         out.print("pgm-animations: {}\n", is_enabled ? "enabled" : "disabled");
+@@ -1154,6 +1241,11 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+ 
+ } // namespace
+ 
++DFHACK_PLUGIN_LUA_FUNCTIONS {
++    DFHACK_LUA_FUNCTION(marques),
++    DFHACK_LUA_END
++};
++
+ DFhackCExport command_result plugin_init(color_ostream &, std::vector<PluginCommand> &commands) {
+     commands.emplace_back("pgm-animations", "Smoothly animate movement in the fortress viewport.",
+                           status_command);
+@@ -1173,7 +1265,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+         reset_state();
+         if (!load_sdl(out))
+             return CR_FAILURE;
+-        if (!INTERPOSE_HOOK(renderer_hook, update_all).apply()) {
++        if (!INTERPOSE_HOOK(renderer_hook, update_all).apply() || !INTERPOSE_HOOK(marques_hook, update_all).apply()) {
+             out.printerr("pgm-animations: could not hook the 2D renderer\n");
+             clear_sdl_bindings();
+             return CR_FAILURE;
+@@ -1289,6 +1381,7 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+ 
+ DFhackCExport command_result plugin_shutdown(color_ostream &out) {
+     const auto res = plugin_enable(out, false);
+-    INTERPOSE_HOOK(renderer_hook, update_all).remove();   // déchargement seulement
++    INTERPOSE_HOOK(marques_hook, update_all).remove();   // déchargement seulement
++    INTERPOSE_HOOK(renderer_hook, update_all).remove();
+     return res;
+ }
+diff --git b/test_marques.cpp b/test_marques.cpp
+new file mode 100644
+index 0000000..35d8c95
+--- /dev/null
++++ b/test_marques.cpp
+@@ -0,0 +1,28 @@
++#undef NDEBUG
++#include <cassert>
++#include "marques.h"
++using namespace pgm_marques;
++static point milieu(const std::vector<sommet> &s) {
++    float x1=1e9f,x2=-1e9f,y1=1e9f,y2=-1e9f;
++    for (auto &v : s) { x1=std::min(x1,v.x);x2=std::max(x2,v.x);y1=std::min(y1,v.y);y2=std::max(y2,v.y); }
++    return {(x1+x2)/2,(y1+y2)/2};
++}
++int main() {
++    auto m = lire("C 12 100 50 2\nn'importe quoi\nC 1 2\nP 4 5 3\nL 3 -1 1 2 7 3 4\nR 1500 2000 3000 4250\n\n");
++    assert(m.size()==4 && m[0].a.id==12 && m[0].style==2 && m[2].b.id==7 && m[3].c2.y==4.25f);
++    assert(lire("").empty());
++    std::string trop; for (int i=0;i<2000;++i) trop+="P 1 1 1\n";
++    assert(lire(trop).size()==600);
++    // le cercle suit la position glissée, au pixel
++    auto pos=[](const bout &b){ return b.id==12 ? point{10.25f,5.f} : point{float(b.x),float(b.y)}; };
++    auto s = dessiner(lire("C 12 11 5 1"), pos, {7,3}, 48, {0,0});
++    auto c = milieu(s);
++    assert(!s.empty() && s.size()%3==0);
++    assert(std::fabs(c.x-(7+10.75f*48))<.6f && std::fabs(c.y-(3+5.84f*48))<.6f);
++    // deux bouts confondus : pas de trait, pas de division par zéro
++    assert(dessiner(lire("L 3 -1 5 5 -1 5 5"), pos, {0,0}, 48, {0,0}).empty());
++    for (auto &v : dessiner(lire("L 4 12 11 5 -1 30 5\nR 3 3 3 3"), pos, {0,0}, 48, {0,0})) assert(std::isfinite(v.x) && std::isfinite(v.y));
++    // cadre relatif au coin de la vue, dans les deux sens
++    auto r1=milieu(dessiner(lire("R 104000 53000 100000 51000"), pos, {0,0}, 32, {100,50}));
++    assert(std::fabs(r1.x-64)<.6f && std::fabs(r1.y-64)<.6f);
++}

@@ -1,0 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..18f716b
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,7 @@
++project(pgm-visuel)
++dfhack_plugin(pgm-visuel pgm-visuel.cpp LINK_LIBRARIES lua)
++target_include_directories(pgm-visuel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SDL2_INCLUDE_DIRS})
++# code du prototype : avertissements gardés, mais pas bloquants
++if(NOT MSVC)
++  target_compile_options(pgm-visuel PRIVATE -Wno-error)
++endif()

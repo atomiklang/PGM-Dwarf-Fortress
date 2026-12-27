@@ -1,0 +1,1652 @@
+// df-lighting: open-source lighting for Dwarf Fortress, as a DFHack plugin.
+//
+// Threads: the map is read on the core thread and copied into a job. A worker
+// thread lights the copy (compose.h), the core thread publishes the result, and
+// the render thread only draws from an immutable snapshot, with the camera
+// position the map picture was made at.
+//
+// The glow pass uses Direct3D 9 or SDL2 over the same map snapshot.
+
+#include "ColorText.h"
+#include "Core.h"
+#include "LuaTools.h"
+#include "PluginManager.h"
+#include "PluginLua.h"
+#include "panel.h"
+#include "VTableInterpose.h"
+#include "modules/DFSDL.h"
+#include "modules/Gui.h"
+#include "modules/Maps.h"
+#include "modules/World.h"
+
+#include "df/building_workshopst.h"
+#include "df/enabler.h"
+#include "df/global_objects.h"
+#include "df/graphic.h"
+#include "df/graphic_viewportst.h"
+#include "df/renderer.h"
+#include "df/renderer_2d.h"
+#include "df/viewscreen_dungeonmodest.h"
+#include "df/viewscreen_dwarfmodest.h"
+#include "df/world.h"
+
+#include "clouds_sdl.h"
+#include "compose.h"
+#include "fixtures.h"
+#include "flames.h"
+#include "flame_logic.h"
+#include <SDL_surface.h>
+#include "gameplay.h"
+#include "glow.h"
+#include "camera/glide.h"
+#include "glow_choice.h"
+#include "glow_d3d9.h"
+#include "glow_gl.h"
+#include "glow_sdl.h"
+#include "icons.h"
+#include "light.h"
+#include "map_reader.h"
+#include "precip_sdl.h"
+#include "render_cleanup.h"
+#include "render_view.h"
+#include "settings.h"
+#include "sky.h"
+#include "sun_shadow_sdl.h"
+#include "water_sdl.h"
+#include "worker.h"
+
+#include <SDL_render.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace DFHack;
+
+DFHACK_PLUGIN("pgm-lumieres"); // PGM : nom distinct du plugin de Luca
+DFHACK_PLUGIN_IS_ENABLED(is_enabled);
+
+REQUIRE_GLOBAL(enabler);
+REQUIRE_GLOBAL(gps);
+REQUIRE_GLOBAL(window_x);
+REQUIRE_GLOBAL(window_y);
+REQUIRE_GLOBAL(window_z);
+REQUIRE_GLOBAL(world);
+
+namespace {
+
+// The few SDL2 calls we need, looked up in the SDL2 library the game ships.
+decltype(&SDL_GetRenderDrawBlendMode) get_blend_mode = nullptr;
+decltype(&SDL_SetRenderDrawBlendMode) set_blend_mode = nullptr;
+decltype(&SDL_RenderGeometry) render_geometry = nullptr;
+
+DFLibrary *sdl = nullptr;
+
+// For the chandelier sprite.
+decltype(&SDL_CreateTextureFromSurface) create_texture = nullptr;
+decltype(&SDL_DestroyTexture) destroy_texture = nullptr;
+decltype(&SDL_SetTextureBlendMode) set_texture_blend = nullptr;
+decltype(&SDL_RenderCopy) render_copy = nullptr;
+decltype(&SDL_RenderSetClipRect) set_clip_rect = nullptr;
+
+#ifdef _WIN32
+using GetD3D9Device = IDirect3DDevice9 *(SDLCALL *)(SDL_Renderer *);
+GetD3D9Device get_d3d9_device = nullptr;
+#endif
+decltype(&SDL_RenderFlush) render_flush = nullptr;
+decltype(&SDL_RenderGetScale) get_scale = nullptr;
+decltype(&SDL_RenderGetViewport) get_viewport = nullptr;
+decltype(&SDL_GetRendererOutputSize) get_output_size = nullptr;
+decltype(&SDL_GL_GetProcAddress) gl_get_proc = nullptr;
+decltype(&SDL_RenderIsClipEnabled) is_clip_enabled = nullptr;
+decltype(&SDL_RenderGetClipRect) get_clip_rect = nullptr;
+
+using compose::Snapshot;
+
+std::mutex snapshot_mutex;
+std::shared_ptr<const Snapshot> snapshot; // guarded by snapshot_mutex
+overlay::Frame fortress_frame{};          // likewise
+
+// Written by the core thread, read by the render thread.
+std::atomic<bool> map_replaced{false}; // another mod is showing something else
+std::atomic<bool> map_loaded{false};
+// PGM : les crochets restent posés quand le module est coupé (les retirer pendant que le fil de rendu
+// les traverse plante le jeu) ; ils ne font alors que passer la main.
+std::atomic<bool> hooks_live{false};
+std::atomic<int> ambient_percent{25};
+std::atomic<bool> test_pattern{false};
+std::atomic<bool> glow_on{false};
+std::atomic<int> bounce_percent{50}; // shown only while the glow is on
+using settings::GlowBackend;
+std::atomic<GlowBackend> glow_backend{GlowBackend::Auto};
+std::atomic<GlowBackend> active_backend{GlowBackend::Auto}; // Auto means no active pass
+std::atomic<bool> glow_failed{false}; // runtime failure leaves the user's preference intact
+bool sdl_glow_ready = false, sdl_shadows_ready = false;
+bool sdl_clouds_ready = false, sdl_precip_ready = false, sdl_water_ready = false;
+std::atomic<bool> water_failed{false};
+std::atomic<bool> frame_failed{false};
+SDL_Renderer *weather_renderer = nullptr; // render thread only
+#ifdef _WIN32
+bool d3d9_ready = false;
+// Render thread only. Avoid probing a failed backend on every frame.
+SDL_Renderer *d3d9_failed_renderer = nullptr;
+#endif
+
+std::mutex glow_error_mutex;
+std::string glow_error; // from the render thread; guarded by glow_error_mutex
+std::string sprite_error; // likewise
+std::string water_error; // likewise
+
+std::string chandelier_path; // set once in plugin_init
+std::filesystem::path config_path;
+settings::Values config;
+std::optional<double> time_override;
+std::optional<sky::Weather> weather_override;
+
+// Render thread only. The texture belongs to the SDL renderer that made it.
+struct Sprite {
+    SDL_Renderer *owner = nullptr;
+    SDL_Texture *textures[10] = {};
+    bool attempted[10] = {};
+} sprite;
+
+// Core thread only.
+std::atomic<bool> render_used{false}; // the render thread may hold device resources
+std::chrono::steady_clock::time_point last_animation;
+constexpr auto ANIMATION_INTERVAL = std::chrono::milliseconds(50);
+constexpr auto PARTICLE_INTERVAL = std::chrono::milliseconds(33);
+
+// Core thread only: what the last snapshot was built for.
+using map_reader::View;
+View last_view;
+bool dirty = true;
+std::chrono::steady_clock::time_point last_update;
+bool build_failed = false, failure_reported = false;
+double last_build_ms = 0, worst_build_ms = 0;
+double worst_read_ms = 0, worst_compose_ms = 0, worst_wait_ms = 0;
+unsigned wait_timeouts = 0;
+constexpr auto UPDATE_INTERVAL = std::chrono::milliseconds(100);
+// While the game stands still only an edit can change the map (a script, reveal,
+// a building placed). Looking for one costs as much as reading the map, so just
+// read it now and then.
+constexpr auto PAUSED_INTERVAL = std::chrono::milliseconds(1000);
+std::int64_t last_tick = -1;
+
+// Core thread only; made on first use, destroyed (and joined) on disable. A plain
+// pointer, so that process exit runs no destructor for a thread already gone.
+compose::Worker *worker = nullptr;
+std::uint64_t epoch = 1; // jobs from before the last unload are discarded
+std::uint64_t input_revision = 0; // advances on lighting changes, independently of the view
+
+// Core thread only: fixtures made by "dflight testlight", kept in memory.
+using map_reader::TestLight;
+std::vector<TestLight> test_lights;
+
+bool load_sdl(color_ostream &out) {
+    sdl = DFSDL::obtain_library_handle();
+    if (!sdl) {
+        out.printerr("pgm-lumieres: could not open SDL2\n");
+        return false;
+    }
+#define BIND(var, name) \
+    var = reinterpret_cast<decltype(var)>(LookupPlugin(sdl, #name)); \
+    if (!var) { out.printerr("pgm-lumieres: missing " #name "\n"); return false; }
+    BIND(get_blend_mode, SDL_GetRenderDrawBlendMode);
+    BIND(set_blend_mode, SDL_SetRenderDrawBlendMode);
+    BIND(render_geometry, SDL_RenderGeometry);
+    BIND(create_texture, SDL_CreateTextureFromSurface);
+    BIND(destroy_texture, SDL_DestroyTexture);
+    BIND(set_texture_blend, SDL_SetTextureBlendMode);
+    BIND(render_copy, SDL_RenderCopy);
+    BIND(set_clip_rect, SDL_RenderSetClipRect);
+    BIND(is_clip_enabled, SDL_RenderIsClipEnabled);
+    BIND(get_clip_rect, SDL_RenderGetClipRect);
+#undef BIND
+    const auto lookup = [](const char *name, void *lib) {
+        return LookupPlugin(static_cast<DFLibrary *>(lib), name);
+    };
+    sdl_shadows_ready = sun_shadow_sdl::init(lookup, sdl);
+    if (!sdl_shadows_ready)
+        out.printerr("pgm-lumieres: SDL2 is missing sun shadow texture support\n");
+    sdl_clouds_ready = clouds_sdl::init(lookup, sdl);
+    sdl_precip_ready = precip_sdl::init(lookup, sdl);
+    std::string error;
+    sdl_water_ready = water_sdl::init(lookup, sdl, error);
+    if (!sdl_clouds_ready)
+        out.printerr("pgm-lumieres: SDL2 cloud and fog rendering unavailable\n");
+    if (!sdl_precip_ready)
+        out.printerr("pgm-lumieres: SDL2 precipitation and firefly rendering unavailable\n");
+    if (!sdl_water_ready)
+        out.printerr("pgm-lumieres: SDL2 water rendering unavailable: {}\n", error);
+    return true;
+}
+
+// PGM (volet 10) : nom du moteur SDL du jeu, et échec du rendu OpenGL (définitif).
+decltype(&SDL_GetRendererInfo) get_renderer_info = nullptr;
+std::atomic<bool> gl_failed{false};
+std::atomic<bool> grade_failed{false}; // PGM : jusqu'au prochain allumage
+std::atomic<int> grade_percent{40}; // PGM : retouche des couleurs, 0 = aucune
+std::string gl_error_text; // guarded by renderer_name_mutex
+std::mutex renderer_name_mutex;
+std::string renderer_name = "?";
+
+std::string read_renderer_name(SDL_Renderer *target) {
+    SDL_RendererInfo info{};
+    if (!get_renderer_info || !target || get_renderer_info(target, &info) != 0 || !info.name) return "?";
+    return info.name;
+}
+
+void init_glow(color_ostream &out) {
+    std::string error;
+    get_renderer_info = reinterpret_cast<decltype(get_renderer_info)>(LookupPlugin(sdl, "SDL_GetRendererInfo"));
+    sdl_glow_ready = glow_sdl::init(
+        [](const char *name, void *lib) {
+            return LookupPlugin(static_cast<DFLibrary *>(lib), name);
+        }, sdl, error);
+    if (!sdl_glow_ready)
+        out.printerr("pgm-lumieres: SDL glow unavailable: {}\n", error);
+#define BIND(var, name) \
+    var = reinterpret_cast<decltype(var)>(LookupPlugin(sdl, #name));
+    BIND(render_flush, SDL_RenderFlush);
+    BIND(get_scale, SDL_RenderGetScale);
+    BIND(get_viewport, SDL_RenderGetViewport);
+    BIND(get_output_size, SDL_GetRendererOutputSize);
+    BIND(gl_get_proc, SDL_GL_GetProcAddress);
+#ifdef _WIN32
+    error.clear();
+    BIND(get_d3d9_device, SDL_RenderGetD3D9Device);
+    d3d9_ready = get_d3d9_device && render_flush && get_scale && get_viewport && glow::compile(error);
+    if (!d3d9_ready)
+        out.printerr("pgm-lumieres: D3D9 glow unavailable: {}\n",
+                     error.empty() ? "SDL device access unavailable" : error);
+#endif
+#undef BIND
+}
+
+SDL_Renderer *current_renderer() {
+    const auto renderer = virtual_cast<df::renderer_2d>(enabler->renderer);
+    return renderer ? reinterpret_cast<SDL_Renderer *>(renderer->sdl_renderer) : nullptr;
+}
+
+// Render thread. SDL frees a renderer's textures when that renderer is destroyed.
+void release_weather(SDL_Renderer *target) {
+    clouds_sdl::release(target);
+    precip_sdl::release(target);
+    water_sdl::release(target);
+    water_failed = false;
+}
+
+void release_resources() {
+    auto *target = current_renderer();
+    glow::release();
+    glow_sdl::release(target);
+    sun_shadow_sdl::release(target);
+#ifndef _WIN32
+    if (target && target == weather_renderer) glow_gl::release();
+    else glow_gl::forget();
+#endif
+    release_weather(target);
+    weather_renderer = nullptr;
+    active_backend = GlowBackend::Auto;
+#ifdef _WIN32
+    d3d9_failed_renderer = nullptr;
+#endif
+    if (target == sprite.owner)
+        for (auto *texture : sprite.textures) if (texture) destroy_texture(texture);
+    sprite = {};
+}
+
+overlay::Cleanup cleanup;
+
+// Device resources belong to the render thread. Never wait on its own queue.
+// A timeout (including shutdown inside a pending batch) takes the pin path.
+bool release_render(bool wait) {
+    if (!render_used)
+        return true;
+    if (Core::getInstance().isRenderThread()) {
+        release_resources();
+        return !wait || cleanup.drained();
+    }
+    cleanup.enqueue(runOnRenderThread, release_resources);
+    if (!wait)
+        return true;
+    if (!cleanup.wait(std::chrono::milliseconds(500)))
+        return false;
+    // Allow the last function destructor to return out of plugin code.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return true;
+}
+
+void request_redraw() {
+    ++gps->force_full_display_count;
+}
+
+void publish(std::shared_ptr<const Snapshot> next) {
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+    if (!next)
+        fortress_frame = {};
+    snapshot.swap(next); // release the previous buffers after dropping the lock
+}
+
+std::shared_ptr<const Snapshot> current_snapshot() {
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+    return snapshot;
+}
+
+// What the map picture now being drawn was made with.
+overlay::Frame current_frame() {
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+    if (fortress_frame.lighting)
+        return fortress_frame;
+    // Adventure mode, and draws before the first fortress frame.
+    return {*window_x, *window_y, *window_z, snapshot};
+}
+
+// The First Person Adventure mod draws a 3D world over the map and says so in a
+// Lua global. The global can outlive an unloaded plugin, hence the other checks.
+bool first_person_shown() {
+    auto *mod = Core::getInstance().getPluginManager()->getPluginByName("fpview");
+    if (!mod || !mod->is_enabled() || !Gui::getViewscreenByType<df::viewscreen_dungeonmodest>(0))
+        return false;
+    auto *L = Core::getInstance().getLuaState(true);
+    if (!L)
+        return false;
+    lua_getglobal(L, "fpview_view_shown");
+    const bool shown = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return shown;
+}
+
+void unload() {
+    map_loaded = false;
+    publish(nullptr);
+    ++epoch; // whatever the worker still holds or computes is stale
+    dirty = true;
+}
+
+void stop_worker() {
+    delete worker; // joins; the worker never waits for another thread
+    worker = nullptr;
+}
+
+// Whether a snapshot can light this view while a newer one is made.
+bool covers_view(const Snapshot &s, const View &view) {
+    const sun_shadow::Rect needed{view.x - 1, view.y - 1, view.w + 2, view.h + 2};
+    return s.z == view.z && sun_shadow::intersect({s.x0, s.y0, s.w, s.h}, needed) == needed &&
+           (!s.shadows || sun_shadow::intersect(s.shadows->view, needed) == needed);
+}
+
+// A finished job can still fit after a pan, even with a newer job queued.
+void publish_finished(const View &view) {
+    if (!worker)
+        return;
+    auto result = worker->take();
+    if (!result || result->epoch != epoch || result->input_revision != input_revision)
+        return;
+    worst_compose_ms = std::max(worst_compose_ms, result->compose_ms);
+    if (!result->snapshot) {
+        build_failed = true;
+        return;
+    }
+    if (!covers_view(*result->snapshot, view))
+        return;
+    failure_reported = false;
+    const auto previous = current_snapshot();
+    if (previous && *previous == *result->snapshot)
+        return;
+    publish(std::move(result->snapshot));
+    request_redraw();
+}
+
+void update_lighting() {
+    if (!Maps::IsValid()) {
+        if (map_loaded) {
+            unload();
+            release_render(false);
+        }
+        return;
+    }
+    map_loaded = true;
+
+    const df::graphic_viewportst *vp = gps->main_viewport;
+    if (!vp || vp->dim_x <= 0 || vp->dim_y <= 0)
+        return;
+    const View view{*window_x, *window_y, *window_z, vp->dim_x, vp->dim_y};
+    publish_finished(view);
+    const auto now = std::chrono::steady_clock::now();
+    const auto tick = map_reader::game_tick();
+    const bool still = DF_GLOBAL_VALUE(pause_state, false) && tick == last_tick;
+    if (!dirty && view == last_view &&
+        now - last_update < (still ? PAUSED_INTERVAL : UPDATE_INTERVAL))
+        return;
+    last_view = view;
+    last_update = now;
+    last_tick = tick;
+    dirty = false;
+
+    if (!worker)
+        worker = new compose::Worker;
+    auto effective = config;
+    effective.shadows &= sdl_shadows_ready;
+    const map_reader::Inputs inputs{effective, test_lights, time_override, weather_override,
+        epoch, input_revision, tick, glow_on && !glow_failed, sdl_water_ready,
+        sdl_precip_ready, sdl_clouds_ready};
+    const auto milliseconds_since = [](std::chrono::steady_clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+    };
+    const auto read_start = std::chrono::steady_clock::now();
+    auto job = map_reader::read_job(view, inputs);
+    worst_read_ms = std::max(worst_read_ms, milliseconds_since(read_start));
+    const auto number = worker->submit(std::move(job));
+    // After a change of level, a zoom or a jump there is nothing right to show in
+    // the meantime, so wait for this one.
+    const auto s = current_snapshot();
+    if (!s || !covers_view(*s, view)) {
+        const auto wait_start = std::chrono::steady_clock::now();
+        if (!worker->wait(number, std::chrono::milliseconds(250)))
+            ++wait_timeouts;
+        worst_wait_ms = std::max(worst_wait_ms, milliseconds_since(wait_start));
+        publish_finished(view);
+    }
+    last_build_ms = milliseconds_since(now);
+    worst_build_ms = std::max(worst_build_ms, last_build_ms);
+}
+
+void try_update_lighting() {
+    try {
+        update_lighting();
+    } catch (const std::exception &) {
+        build_failed = true;
+    }
+}
+
+LightCover light_cover;
+
+// Input moves window_x/y/z and the next snapshot can be published before the
+// renderer draws the map picture just made, so keep the two it belongs with.
+struct fortress_hook : df::viewscreen_dwarfmodest {
+    typedef df::viewscreen_dwarfmodest interpose_base;
+
+    DEFINE_VMETHOD_INTERPOSE(void, render, (uint32_t tick)) {
+        // The priority-100 overlay draws after this render and registers
+        // fresh bounds. Closing, disabling or falling back leaves none.
+        if (!hooks_live) { // PGM : module coupé, on passe la main
+            INTERPOSE_NEXT(render)(tick);
+            return;
+        }
+        light_cover = {};
+        // While a zoom waits for the viewport to be resized, DF returns without
+        // drawing the map, so the previous frame still describes the picture.
+        const bool reshaping = gps->main_thread_requesting_reshape;
+        flames::restore();
+        INTERPOSE_NEXT(render)(tick);
+        flames::update();
+        const auto *vp = gps->main_viewport;
+        if (reshaping || gps->main_thread_requesting_reshape || !map_loaded || !vp ||
+            Core::getInstance().isRenderThread())
+            return;
+        // The camera can also move after plugin_onupdate, just before this.
+        const View view{*window_x, *window_y, *window_z, vp->dim_x, vp->dim_y};
+        if (!(view == last_view))
+            try_update_lighting();
+        overlay::Frame frame{view.x, view.y, view.z, nullptr};
+        std::lock_guard<std::mutex> lock(snapshot_mutex);
+        frame.lighting = snapshot;
+        std::swap(fortress_frame, frame); // the old snapshot is released outside the lock
+    }
+
+    // DFHack skips widget input during native text entry (the quill),
+    // and can suppress repeated mouse events. Catch any remaining click
+    // inside the painted area after overlay input but before DF sees it.
+    DEFINE_VMETHOD_INTERPOSE(void, feed, (std::set<df::interface_key> *input)) {
+        if (hooks_live && enabler->mouse_lbut && light_cover.contains(gps->mouse_x, gps->mouse_y)) {
+            auto *b = Gui::getAnyBuilding(this);
+            if (b && b->id == light_cover.id) {
+                enabler->mouse_lbut = 0;
+                return;
+            }
+        }
+        INTERPOSE_NEXT(feed)(input);
+    }
+};
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(fortress_hook, feed, -100);
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(fortress_hook, render, -100);
+
+// Installed for as long as the plugin is loaded, enabled or not: the lights stay
+// buildable while the lighting is off, so they keep their own build menu. DFHack
+// does not call plugin_onupdate for a disabled plugin.
+struct menu_hook : df::viewscreen_dwarfmodest {
+    typedef df::viewscreen_dwarfmodest interpose_base;
+
+    DEFINE_VMETHOD_INTERPOSE(void, logic, ()) {
+        INTERPOSE_NEXT(logic)();
+        // PGM : si le mod de Luca est aussi là, son plugin s'occupe déjà du menu.
+        if (Core::getInstance().getPluginManager()->getPluginByName("dflight"))
+            return;
+        try {
+            icons::update(Core::getInstance().getConsole());
+        } catch (const std::exception &) {} // jamais d'exception dans la boucle du jeu
+    }
+};
+IMPLEMENT_VMETHOD_INTERPOSE(menu_hook, logic);
+
+// ---- Drawing (render thread) -----------------------------------------------
+
+SDL_Vertex vertex(float x, float y, const light::Rgb &c) {
+    const auto byte = [](float v) {
+        return static_cast<Uint8>(std::min(1.0f, std::max(0.0f, v)) * 255.0f + 0.5f);
+    };
+    return SDL_Vertex{{x, y}, {byte(c.r), byte(c.g), byte(c.b), 255}, {0.0f, 0.0f}};
+}
+
+void add_quad(std::vector<int> &indices, int top_left, int top_right, int bottom_left,
+              int bottom_right) {
+    indices.insert(indices.end(),
+                   {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left});
+}
+
+void draw_lighting(SDL_Renderer *target, const overlay::Viewport &view,
+                   const Snapshot *s, bool pattern) {
+    const int nx = view.w, ny = view.h;
+    const int first_x = 0, first_y = 0, last_x = nx - 1, last_y = ny - 1;
+    const int tile_px = view.tile_px;
+    const int origin_x = view.screen_x, origin_y = view.screen_y;
+    const auto screen_x = [&](int tile) { return static_cast<float>(origin_x + tile * tile_px); };
+    const auto screen_y = [&](int tile) { return static_cast<float>(origin_y + tile * tile_px); };
+    const int world_x = view.world_x, world_y = view.world_y;
+
+    // Reused between frames; only the render thread touches them.
+    static std::vector<SDL_Vertex> vertices;
+    static std::vector<int> indices;
+    vertices.clear();
+    indices.clear();
+
+    if (pattern) {
+        // Flat quads keyed on world coordinates: must stick to the terrain.
+        for (int y = first_y; y <= last_y; ++y) {
+            for (int x = first_x; x <= last_x; ++x) {
+                const int wx = world_x + x, wy = world_y + y;
+                light::Rgb c{1.0f, 1.0f, 1.0f};
+                if (wx % 10 == 0 && wy % 10 == 0)
+                    c = {1.0f, 0.0f, 1.0f};
+                else if ((wx + wy) & 1)
+                    c = {0.4f, 0.4f, 0.4f};
+                const int base = static_cast<int>(vertices.size());
+                vertices.push_back(vertex(screen_x(x), screen_y(y), c));
+                vertices.push_back(vertex(screen_x(x + 1), screen_y(y), c));
+                vertices.push_back(vertex(screen_x(x), screen_y(y + 1), c));
+                vertices.push_back(vertex(screen_x(x + 1), screen_y(y + 1), c));
+                add_quad(indices, base, base + 1, base + 2, base + 3);
+            }
+        }
+    } else {
+        const light::Rgb ambient = light::ambient_color(ambient_percent.load() / 100.0f);
+        const auto tile_light = [&](int x, int y) -> light::Rgb {
+            if (!s)
+                return ambient;
+            const int sx = world_x + x - s->x0, sy = world_y + y - s->y0;
+            if (sx < 0 || sy < 0 || sx >= s->w || sy >= s->h)
+                return s->outside; // grey here would flash on every long pan
+            return s->light[sy * s->w + sx];
+        };
+        const auto rock = [&](int x, int y) {
+            if (!s)
+                return false;
+            const int sx = world_x + x - s->x0, sy = world_y + y - s->y0;
+            return sx >= 0 && sy >= 0 && sx < s->w && sy < s->h && s->rock[sy * s->w + sx] != 0;
+        };
+        const auto point = [&](int hx, int hy) {
+            return light::tile_point(hx, hy, tile_light, rock, ambient);
+        };
+        const auto contact = [&](int x, int y) -> int {
+            if (!s)
+                return 0;
+            const int sx = world_x + x - s->x0, sy = world_y + y - s->y0;
+            return sx >= 0 && sy >= 0 && sx < s->w && sy < s->h ? s->contact[sy * s->w + sx] : 0;
+        };
+        const auto wall = [&](int x, int y) { return contact(x, y) == 1; };
+        // One vertex per tile corner.
+        for (int y = first_y; y <= last_y + 1; ++y)
+            for (int x = first_x; x <= last_x + 1; ++x)
+                vertices.push_back(vertex(screen_x(x), screen_y(y), point(2 * x, 2 * y)));
+        const int row = nx + 1;
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x) {
+                const int i = y * row + x;
+                const int tx = first_x + x, ty = first_y + y;
+                const auto lit = [&](int v) {
+                    const SDL_Color &c = vertices[v].color;
+                    const SDL_Color a = vertex(0, 0, ambient).color;
+                    return c.r != a.r || c.g != a.g || c.b != a.b;
+                };
+                // A lit wall is split in four, to fade out by its middle; a floor
+                // beside a wall, to darken where they meet.
+                const bool shaded = contact(tx, ty) == 2 && light::touches_wall(tx, ty, wall);
+                if (!shaded &&
+                    (!rock(tx, ty) || !(lit(i) || lit(i + 1) || lit(i + row) || lit(i + row + 1)))) {
+                    add_quad(indices, i, i + 1, i + row, i + row + 1);
+                    continue;
+                }
+                const int base = static_cast<int>(vertices.size());
+                const float half = tile_px * 0.5f;
+                for (int v = 0; v <= 2; ++v)
+                    for (int u = 0; u <= 2; ++u) {
+                        const int hx = 2 * tx + u, hy = 2 * ty + v;
+                        const float shade = shaded ? light::contact_shade(hx, hy, wall) : 1.0f;
+                        vertices.push_back(vertex(screen_x(tx) + u * half, screen_y(ty) + v * half,
+                                                  light::scaled(point(hx, hy), shade)));
+                    }
+                for (int v = 0; v < 2; ++v)
+                    for (int u = 0; u < 2; ++u) {
+                        const int q = base + v * 3 + u;
+                        add_quad(indices, q, q + 1, q + 3, q + 4);
+                    }
+            }
+    }
+
+    SDL_BlendMode mode;
+    if (get_blend_mode(target, &mode) != 0 || set_blend_mode(target, SDL_BLENDMODE_MOD) != 0)
+        return;
+    render_geometry(target, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                    indices.data(), static_cast<int>(indices.size()));
+    set_blend_mode(target, mode);
+}
+
+void draw_water(SDL_Renderer *target, const std::shared_ptr<const Snapshot> &s,
+                const precip_sdl::Viewport &vp,
+                double seconds) {
+    if (!s->water.has_water) {
+        water_sdl::release(target);
+        water_failed = false;
+        return;
+    }
+    if (water_failed)
+        return;
+    std::string error;
+    if (!water_sdl::draw(target, {s, &s->water}, {s, &s->light}, {vp.world_x, vp.world_y, vp.w, vp.h},
+                         vp.screen_x, vp.screen_y, vp.tile_px,
+                         static_cast<float>(std::fmod(seconds, water::PERIOD_SEC)), error)) {
+        water_sdl::release(target);
+        water_failed = true;
+        std::lock_guard<std::mutex> lock(glow_error_mutex);
+        water_error = std::move(error);
+    }
+}
+
+#ifdef _WIN32
+bool draw_d3d9(SDL_Renderer *target, IDirect3DDevice9 *device, const Snapshot &s,
+               const glow_sdl::Quad &q, float seconds, float strength, std::string &error) {
+    // Finish SDL work before submitting native Direct3D drawing.
+    if (render_flush(target) != 0) {
+        error = "could not flush SDL rendering";
+        return false;
+    }
+    float scale_x = 1, scale_y = 1;
+    get_scale(target, &scale_x, &scale_y);
+    SDL_Rect view;
+    get_viewport(target, &view);
+    const auto pixel_x = [&](float x) { return (view.x + x) * scale_x; };
+    const auto pixel_y = [&](float y) { return (view.y + y) * scale_y; };
+    const glow::Quad quad{pixel_x(q.left), pixel_y(q.top), pixel_x(q.right), pixel_y(q.bottom),
+                          q.tile_left, q.tile_top, q.tile_right, q.tile_bottom};
+    float left = std::max(quad.left, pixel_x(0)), top = std::max(quad.top, pixel_y(0));
+    float right = std::min(quad.right, pixel_x(static_cast<float>(view.w)));
+    float bottom = std::min(quad.bottom, pixel_y(static_cast<float>(view.h)));
+    if (is_clip_enabled(target)) {
+        SDL_Rect c;
+        get_clip_rect(target, &c);
+        left = std::max(left, pixel_x(static_cast<float>(c.x)));
+        top = std::max(top, pixel_y(static_cast<float>(c.y)));
+        right = std::min(right, pixel_x(static_cast<float>(c.x + c.w)));
+        bottom = std::min(bottom, pixel_y(static_cast<float>(c.y + c.h)));
+    }
+    const auto round = [](float v) { return static_cast<int>(std::lround(std::max(0.0f, v))); };
+    const glow::Clip clip{round(left), round(top), round(right), round(bottom)};
+    return glow::draw(device, s.glow, s.x0, s.y0, quad, clip, seconds, error, strength);
+}
+#endif
+
+#ifndef _WIN32
+// PGM (volet 10) : même conversion de coordonnées que draw_d3d9, puis passe OpenGL.
+// Convertit un quad SDL en pixels de la cible OpenGL (échelle, viewport, découpe).
+bool gl_frame(SDL_Renderer *target, const glow_sdl::Quad &q, glow::Quad &quad, glow::Clip &clip,
+              int &out_w, int &out_h, std::string &error) {
+    if (!render_flush || !get_scale || !get_viewport || !get_output_size) {
+        error = "SDL functions for the gl pass are missing";
+        return false;
+    }
+    if (!glow_gl::init(reinterpret_cast<glow_gl::GetProc>(gl_get_proc), error)) return false;
+    if (render_flush(target) != 0) {
+        error = "could not flush SDL rendering";
+        return false;
+    }
+    out_w = out_h = 0;
+    if (get_output_size(target, &out_w, &out_h) != 0 || out_w <= 0 || out_h <= 0) {
+        error = "no renderer output size";
+        return false;
+    }
+    float scale_x = 1, scale_y = 1;
+    get_scale(target, &scale_x, &scale_y);
+    SDL_Rect view;
+    get_viewport(target, &view);
+    const auto pixel_x = [&](float x) { return (view.x + x) * scale_x; };
+    const auto pixel_y = [&](float y) { return (view.y + y) * scale_y; };
+    quad = glow::Quad{pixel_x(q.left), pixel_y(q.top), pixel_x(q.right), pixel_y(q.bottom),
+                          q.tile_left, q.tile_top, q.tile_right, q.tile_bottom};
+    float left = std::max(quad.left, pixel_x(0)), top = std::max(quad.top, pixel_y(0));
+    float right = std::min(quad.right, pixel_x(static_cast<float>(view.w)));
+    float bottom = std::min(quad.bottom, pixel_y(static_cast<float>(view.h)));
+    if (is_clip_enabled && get_clip_rect && is_clip_enabled(target)) {
+        SDL_Rect c;
+        get_clip_rect(target, &c);
+        left = std::max(left, pixel_x(static_cast<float>(c.x)));
+        top = std::max(top, pixel_y(static_cast<float>(c.y)));
+        right = std::min(right, pixel_x(static_cast<float>(c.x + c.w)));
+        bottom = std::min(bottom, pixel_y(static_cast<float>(c.y + c.h)));
+    }
+    const auto round = [](float v) { return static_cast<int>(std::lround(std::max(0.0f, v))); };
+    clip = glow::Clip{round(left), round(top), round(right), round(bottom)};
+    return true;
+}
+
+bool draw_gl(SDL_Renderer *target, const Snapshot &s, const glow_sdl::Quad &q, float seconds,
+             float strength, std::string &error) {
+    glow::Quad quad;
+    glow::Clip clip;
+    int out_w, out_h;
+    if (!gl_frame(target, q, quad, clip, out_w, out_h, error)) return false;
+    return glow_gl::draw(s.glow, s.x0, s.y0, quad, clip, out_w, out_h, seconds, error, strength);
+}
+
+// Retouche des couleurs sur toute la zone de carte, après éclairage et lueur.
+void draw_grade(SDL_Renderer *target, const overlay::Viewport &view) {
+    if (grade_percent <= 0 || grade_failed || gl_failed) return;
+    if (read_renderer_name(target) != "opengl") return;
+    const glow_sdl::Quad q{
+        static_cast<float>(view.screen_x), static_cast<float>(view.screen_y),
+        static_cast<float>(view.screen_x + view.w * view.tile_px),
+        static_cast<float>(view.screen_y + view.h * view.tile_px), 0, 0, 0, 0};
+    std::string error;
+    glow::Quad quad;
+    glow::Clip clip;
+    int out_w, out_h;
+    if (!glow_gl::init(reinterpret_cast<glow_gl::GetProc>(gl_get_proc), error) ||
+        !gl_frame(target, q, quad, clip, out_w, out_h, error) ||
+        !glow_gl::grade(clip, out_w, out_h, grade_percent / 100.0f, error)) {
+        grade_failed = true;
+        std::fprintf(stderr, "pgm-lumieres: grade failed: %s\n", error.c_str());
+    }
+}
+
+#endif
+
+// Adds the glow over the tile lighting, on the same map rectangle.
+void draw_glow(SDL_Renderer *target, const overlay::Viewport &view, const Snapshot *s) {
+    if (!s || s->glow.texels.empty())
+        return;
+    const float x = static_cast<float>(view.world_x - s->x0);
+    const float y = static_cast<float>(view.world_y - s->y0);
+    const glow_sdl::Quad quad{
+        static_cast<float>(view.screen_x), static_cast<float>(view.screen_y),
+        static_cast<float>(view.screen_x + view.w * view.tile_px),
+        static_cast<float>(view.screen_y + view.h * view.tile_px),
+        x, y, x + view.w, y + view.h};
+    static const auto start = std::chrono::steady_clock::now();
+    const float seconds = std::fmod(
+        std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.0f);
+
+    const float strength = bounce_percent.load() / 100.0f;
+    const auto backend = glow_backend.load();
+    std::string error = "no glow backend is available for this renderer";
+#ifdef _WIN32
+    if (d3d9_ready && backend != GlowBackend::Sdl &&
+        (backend == GlowBackend::D3D9 || target != d3d9_failed_renderer)) {
+        if (auto *device = get_d3d9_device(target)) {
+            const std::unique_ptr<IDirect3DDevice9, decltype(&glow::release_device)>
+                owned(device, glow::release_device);
+            const bool drawn = draw_d3d9(target, owned.get(), *s, quad, seconds, strength, error);
+            if (drawn) {
+                if (active_backend == GlowBackend::Sdl)
+                    glow_sdl::release(target);
+                active_backend = GlowBackend::D3D9;
+                return;
+            }
+        }
+        d3d9_failed_renderer = target;
+    }
+#endif
+    {
+        const std::string name = read_renderer_name(target);
+        { std::lock_guard<std::mutex> lock(renderer_name_mutex); renderer_name = name; }
+#ifndef _WIN32
+        if (glow::choose(backend, name, gl_failed, false) == GlowBackend::Gl) {
+            std::string gl_error;
+            if (draw_gl(target, *s, quad, seconds, strength, gl_error)) {
+                if (active_backend == GlowBackend::Sdl)
+                    glow_sdl::release(target);
+                active_backend = GlowBackend::Gl;
+                return;
+            }
+            // Échec définitif : version processeur jusqu'à la fin de la partie.
+            gl_failed = true;
+            glow_gl::release();
+            std::fprintf(stderr, "pgm-lumieres: gl glow failed: %s\n", gl_error.c_str());
+            std::lock_guard<std::mutex> lock(renderer_name_mutex);
+            gl_error_text = gl_error;
+        }
+#endif
+    }
+    if (backend != GlowBackend::D3D9 && sdl_glow_ready) {
+        glow::release();
+        if (glow_sdl::draw(target, s->glow, s->x0, s->y0, quad, seconds, error, strength)) {
+            active_backend = GlowBackend::Sdl;
+            return;
+        }
+    }
+    glow::release();
+    glow_sdl::release(target);
+    active_backend = GlowBackend::Auto;
+    glow_failed = true;
+    std::lock_guard<std::mutex> lock(glow_error_mutex);
+    glow_error = error;
+}
+
+// Loads the sprite for this renderer on first use; null if that failed.
+SDL_Texture *chandelier_texture(SDL_Renderer *target, int colour) {
+    if (sprite.owner != target) sprite = {target};
+    if (sprite.attempted[colour]) return sprite.textures[colour];
+    sprite.attempted[colour] = true;
+    if (SDL_Surface *surface = DFSDL::DFIMG_Load(chandelier_path.c_str())) {
+        // The authored atlas gives flame pixels alpha 240 exclusively. Keep
+        // wax, rim, chain and pans byte-for-byte identical, including alpha.
+        auto *format_surface = DFSDL::DFSDL_CreateRGBSurfaceWithFormat(0,1,1,32,SDL_PIXELFORMAT_RGBA32);
+        auto *copy = format_surface ? DFSDL::DFSDL_ConvertSurface(surface,format_surface->format,0) : nullptr;
+        if (format_surface) DFSDL::DFSDL_FreeSurface(format_surface);
+        if (copy) {
+            for (int y=0;y<copy->h;++y) for (int x=0;x<copy->w;++x) {
+                auto *p = reinterpret_cast<std::uint32_t*>(static_cast<unsigned char*>(copy->pixels)+y*copy->pitch)+x;
+                if ((*p>>24)==240) *p=flames::paint(*p,colour);
+            }
+            sprite.textures[colour] = create_texture(target, copy);
+            DFSDL::DFSDL_FreeSurface(copy);
+        }
+        DFSDL::DFSDL_FreeSurface(surface);
+    }
+    if (sprite.textures[colour]) set_texture_blend(sprite.textures[colour], SDL_BLENDMODE_BLEND);
+    else { std::lock_guard<std::mutex> lock(glow_error_mutex); sprite_error=chandelier_path; }
+    return sprite.textures[colour];
+}
+
+// Chandeliers hang above everything on the map, so they are drawn here, over the
+// units and the lighting, rather than as building graphics.
+void draw_chandeliers(SDL_Renderer *target, const overlay::Viewport &view, const Snapshot &s) {
+    if (s.chandeliers.empty())
+        return;
+    const int tile_px = view.tile_px;
+    SDL_Rect clip{view.screen_x, view.screen_y, view.w * tile_px, view.h * tile_px};
+    const bool clipped = is_clip_enabled(target) == SDL_TRUE;
+    SDL_Rect before{};
+    if (clipped) {
+        get_clip_rect(target, &before);
+        const int right = std::min(clip.x + clip.w, before.x + before.w);
+        const int bottom = std::min(clip.y + clip.h, before.y + before.h);
+        clip.x = std::max(clip.x, before.x);
+        clip.y = std::max(clip.y, before.y);
+        clip.w = right - clip.x;
+        clip.h = bottom - clip.y;
+        if (clip.w <= 0 || clip.h <= 0)
+            return;
+    }
+    if (set_clip_rect(target, &clip) != 0)
+        return;
+    for (const auto &[x, y, iron, colour] : s.chandeliers) {
+        SDL_Texture *texture = chandelier_texture(target, colour);
+        if (!texture) continue;
+        // Two tiles each way, centred on its tile.
+        const SDL_Rect dst{
+            view.pixel_x(x) - tile_px / 2,
+            view.pixel_y(y) - tile_px / 2,
+            2 * tile_px, 2 * tile_px};
+        const SDL_Rect src{iron ? 64 : 0, 0, 64, 64};
+        render_copy(target, texture, &src, &dst);
+    }
+    set_clip_rect(target, clipped ? &before : nullptr);
+}
+
+#ifdef _MSC_VER
+#define DFLIGHT_NOINLINE __declspec(noinline)
+#else
+#define DFLIGHT_NOINLINE __attribute__((noinline))
+#endif
+
+// After this hook, DF draws the cells past the right and bottom edge of its
+// interface grid with an SDL_Rect whose w and h it never sets: they are whatever
+// the stack holds there. Normally h is 0 and nothing shows. Our locals (a double,
+// the elapsed seconds) left there made those cells huge, blacking out the screen
+// edge in about half the frames. So draw in a frame below the hook, then clear it.
+DFLIGHT_NOINLINE void scrub_stack() {
+    volatile unsigned char used[32 * 1024];
+    for (size_t i = 0; i < sizeof used; ++i)
+        used[i] = 0;
+}
+
+void draw_frame(df::renderer_2d *renderer, df::graphic_viewportst *vp) {
+    auto *target = reinterpret_cast<SDL_Renderer *>(renderer->sdl_renderer);
+    render_used = true;
+    if (weather_renderer != target) {
+        release_weather(target);
+#ifndef _WIN32
+        if (weather_renderer) { // moteur SDL remplacé : tout recréer, et redonner sa chance à OpenGL
+            glow_gl::forget();
+            gl_failed = grade_failed = false;
+        }
+#endif
+        weather_renderer = target;
+    }
+    if (vp->dim_x <= 0 || vp->dim_y <= 0)
+        return;
+    if (map_replaced) {
+        release_weather(target);
+        sun_shadow_sdl::release(target);
+        precip_sdl::release(target);
+        return;
+    }
+    auto frame = current_frame();
+    const auto view = frame.clip(vp->dim_x, vp->dim_y,
+        vp->clipx[0], vp->clipy[0], vp->clipx[1], vp->clipy[1], renderer->origin_x,
+        renderer->origin_y, renderer->viewport_zoom_factor);
+    if (!view.w || !view.h)
+        return;
+    const bool pattern = test_pattern.load();
+    auto &s = frame.lighting;
+    if (pattern || (s && s->z != view.world_z))
+        s.reset();
+    static const auto start = std::chrono::steady_clock::now();
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+    draw_lighting(target, view, s.get(), pattern);
+    if (s)
+        draw_water(target, s, view, seconds);
+    else
+        release_weather(target);
+    if (s && s->shadows)
+        sun_shadow_sdl::draw(target, s->shadows, {view.world_x, view.world_y, view.w, view.h},
+                             view.screen_x, view.screen_y, view.tile_px);
+    else if (!pattern)
+        sun_shadow_sdl::release(target);
+    if (s) {
+        clouds_sdl::draw(target, s->atmosphere, {view.world_x, view.world_y, view.w, view.h},
+                         view.screen_x, view.screen_y, view.tile_px, seconds);
+    }
+    if (glow_on && !glow_failed)
+        draw_glow(target, view, s.get());
+    else if (active_backend != GlowBackend::Auto) {
+        glow::release();
+        glow_sdl::release(target);
+        active_backend = GlowBackend::Auto;
+#ifdef _WIN32
+        d3d9_failed_renderer = nullptr;
+#endif
+    }
+    if (s)
+        draw_chandeliers(target, view, *s);
+#ifndef _WIN32
+    draw_grade(target, view);
+#endif
+    if (s && s->particles.active())
+        precip_sdl::draw(target, s->particles, view, seconds);
+    else
+        precip_sdl::release(target);
+}
+
+// Keep exception handling below the hook's own stack frame too.
+DFLIGHT_NOINLINE void draw_overlay(df::renderer_2d *renderer, df::graphic_viewportst *vp) {
+    frame_failed = !overlay::try_draw([&] { draw_frame(renderer, vp); }, release_resources);
+}
+
+// PGM (volet 10) : caméra qui glisse. L'origine de la carte est décalée de quelques
+// pixels pendant le dessin de la carte, de la lueur et des unités animées (pgm-motion
+// lit la même origine), puis remise avant l'interface.
+camera::Glide glide;
+std::atomic<bool> camera_on{true};
+std::atomic<int> camera_test_px{0}; // décalage fixe pour vérifier au banc (0 : normal)
+std::atomic<int> camera_slow{1};    // banc : temps ralenti pour filmer image par image
+df::renderer_2d *shifted_renderer = nullptr;
+int shift_x = 0, shift_y = 0;
+
+void unshift() {
+    if (!shifted_renderer) return;
+    shifted_renderer->origin_x -= shift_x;
+    shifted_renderer->origin_y -= shift_y;
+    shifted_renderer = nullptr;
+    shift_x = shift_y = 0;
+}
+
+double camera_now() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() / camera_slow.load();
+}
+
+// DFHack's smooth-movement (also used by walking-animation mods) repaints the
+// tiles around moving units in its update_all hook, after the map viewport is
+// done. Drawing there would be painted over at full brightness, so only note the
+// viewport here and draw in our own update_all hook, after that repaint.
+std::atomic<df::renderer_2d *> pending_renderer{nullptr};
+
+struct viewport_hook : df::renderer_2d {
+    typedef df::renderer_2d interpose_base;
+
+    DEFINE_VMETHOD_INTERPOSE(void, update_full_viewport, (df::graphic_viewportst *vp)) {
+        unshift(); // au cas où l'image précédente n'est pas allée jusqu'au bout
+        if (!hooks_live) { // module coupé : on passe la main
+            INTERPOSE_NEXT(update_full_viewport)(vp);
+            return;
+        }
+        const bool main = vp == gps->main_viewport && sdl_renderer && map_loaded;
+        if (main && camera_on) {
+            const int tile_px = std::max<int>(1, viewport_zoom_factor * 32 / 128);
+            const double now = camera_now();
+            const auto cam = current_frame(); // la vue avec laquelle l'image de la carte a été faite
+            glide.view(cam.x, cam.y, cam.z, tile_px, now);
+            const camera::Offset o = glide.offset(now);
+            const int sx = static_cast<int>(std::lround(o.x)) + camera_test_px.load();
+            const int sy = static_cast<int>(std::lround(o.y));
+            if (sx || sy) {
+                origin_x += sx;
+                origin_y += sy;
+                shifted_renderer = this;
+                shift_x = sx;
+                shift_y = sy;
+            }
+        }
+        INTERPOSE_NEXT(update_full_viewport)(vp);
+        if (main)
+            pending_renderer = this;
+        else
+            unshift();
+    }
+};
+IMPLEMENT_VMETHOD_INTERPOSE(viewport_hook, update_full_viewport);
+
+struct overlay_hook : df::renderer_2d_base {
+    typedef df::renderer_2d_base interpose_base;
+
+    // update_all is the interface stage: the map under it is complete.
+    DEFINE_VMETHOD_INTERPOSE(void, update_all, ()) {
+        auto *renderer = pending_renderer.load();
+        if (renderer && static_cast<df::renderer_2d_base *>(renderer) == this &&
+            pending_renderer.compare_exchange_strong(renderer, nullptr)) {
+            if (map_loaded && renderer->sdl_renderer && gps->main_viewport) {
+                draw_overlay(renderer, gps->main_viewport);
+                scrub_stack();
+            }
+        }
+        unshift(); // l'interface se dessine à sa place
+        INTERPOSE_NEXT(update_all)();
+    }
+};
+// Low priority: runs after other plugins' hooks have done their map drawing.
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(overlay_hook, update_all, -100);
+
+// ---- Control ----------------------------------------------------------------
+
+void invalidate_lighting() {
+    ++input_revision;
+    dirty = true;
+}
+
+bool set_hook(color_ostream &out, bool enable) {
+    if (enable == is_enabled)
+        return true;
+    // PGM : les crochets sont posés au premier allumage et ne sont plus retirés avant le déchargement.
+    if (enable && (!INTERPOSE_HOOK(viewport_hook, update_full_viewport).apply(true) ||
+                   !INTERPOSE_HOOK(overlay_hook, update_all).apply(true) ||
+                   !INTERPOSE_HOOK(fortress_hook, render).apply(true) ||
+                   !INTERPOSE_HOOK(fortress_hook, feed).apply(true))) {
+        INTERPOSE_HOOK(viewport_hook, update_full_viewport).remove();
+        INTERPOSE_HOOK(overlay_hook, update_all).remove();
+        INTERPOSE_HOOK(fortress_hook, render).remove();
+        INTERPOSE_HOOK(fortress_hook, feed).remove();
+        out.printerr("pgm-lumieres: could not install the lighting hooks\n");
+        return false;
+    }
+    // Coupé en plein glissement : le fil de rendu remet la carte en place à l'image suivante.
+    hooks_live = enable;
+    light_cover = {};
+    is_enabled = enable;
+    if (enable) {
+        glow_failed = false;
+        gl_failed = grade_failed = false;
+    } else {
+        release_render(false);
+        stop_worker();
+    }
+    unload(); // the next update rebuilds from the current map
+    request_redraw();
+    return true;
+}
+
+command_result print_fixtures(color_ostream &out) {
+    if (!Maps::IsValid()) {
+        out.printerr("pgm-lumieres: no map is loaded\n");
+        return CR_FAILURE;
+    }
+    int lit[fixtures::KINDS] = {}, unbuilt[fixtures::KINDS] = {}, hidden[fixtures::KINDS] = {};
+    int unsupported[fixtures::KINDS] = {}, burned[fixtures::KINDS] = {};
+    int test[fixtures::KINDS] = {}, off[fixtures::KINDS] = {};
+    for (df::building_workshopst *b : world->buildings.other.WORKSHOP_CUSTOM) {
+        if (!b)
+            continue;
+        const fixtures::Kind kind = map_reader::fixture_kind(b);
+        if (kind == fixtures::KINDS)
+            continue;
+        switch (gameplay::fixture_status(*b, kind)) {
+        case gameplay::FixtureStatus::Unfinished: ++unbuilt[kind]; break;
+        case gameplay::FixtureStatus::Hidden: ++hidden[kind]; break;
+        case gameplay::FixtureStatus::Unsupported: ++unsupported[kind]; break;
+        case gameplay::FixtureStatus::BurnedOut: ++burned[kind]; break;
+        case gameplay::FixtureStatus::Lit:
+            if (gameplay::controls(b->id, kind).on) ++lit[kind];
+            else ++off[kind];
+            break;
+        }
+    }
+    for (const TestLight &t : test_lights)
+        ++test[t.kind];
+    for (int k = 0; k < fixtures::KINDS; ++k)
+        out.print("{}: {} lit, {} unfinished, {} undiscovered, {} unsupported, {} burned out, {} test lights, {} off\n",
+                  fixtures::INFO[k].code, lit[k], unbuilt[k], hidden[k], unsupported[k], burned[k], test[k], off[k]);
+    return CR_OK;
+}
+
+command_result test_light(color_ostream &out, const std::vector<std::string> &params) {
+    if (params.size() == 2 && params[1] == "clear") {
+        test_lights.clear();
+    } else {
+        if (params.size() != 5)
+            return CR_WRONG_USAGE;
+        const fixtures::Kind kind = fixtures::from_command(params[1]);
+        int v[3];
+        for (int i = 0; i < 3; ++i) {
+            const std::string &text = params[2 + i];
+            size_t used = 0;
+            try { v[i] = std::stoi(text, &used); } catch (...) {}
+            if (used == 0 || used != text.size())
+                return CR_WRONG_USAGE;
+        }
+        if (kind == fixtures::KINDS)
+            return CR_WRONG_USAGE;
+        if (!Maps::IsValid() || !Maps::isValidTilePos(v[0], v[1], v[2])) {
+            out.printerr("pgm-lumieres: no such tile\n");
+            return CR_FAILURE;
+        }
+        const df::coord pos(v[0], v[1], v[2]);
+        // One per tile: a new one replaces the old.
+        test_lights.erase(std::remove_if(test_lights.begin(), test_lights.end(),
+                                         [&](const TestLight &t) { return t.pos == pos; }),
+                          test_lights.end());
+        test_lights.push_back({kind, pos});
+    }
+    invalidate_lighting();
+    request_redraw();
+    out.print("pgm-lumieres: {} test lights{}\n", test_lights.size(),
+              is_enabled ? "" : " (shows after: enable dflight)");
+    return CR_OK;
+}
+
+void apply_settings(const settings::Values &values) {
+    config = values;
+    ambient_percent = config.ambient;
+    bounce_percent = config.bounce;
+    glow_backend = config.backend;
+    glow_on = config.glow;
+    camera_on = config.camera;
+    grade_percent = config.grade;
+    gameplay::set_options({config.visitors, config.burnout});
+    invalidate_lighting();
+}
+
+bool store_settings(color_ostream &out, const settings::Values &values) {
+    if (!settings::save(config_path, values)) {
+        out.printerr("pgm-lumieres: could not write dfhack-config/pgm-lumieres.conf\n");
+        return false;
+    }
+    apply_settings(values);
+    return true;
+}
+
+using settings::parse_number;
+
+bool parse_switch(const std::string &text, bool &enabled) {
+    if (text != "on" && text != "off")
+        return false;
+    enabled = text == "on";
+    return true;
+}
+
+command_result change_setting(color_ostream &out, const std::string &name, const std::string &arg) {
+    if (name == "grade") { // PGM : force de la retouche des couleurs, 0..100
+        int pct = 0;
+        if (!parse_number(arg, pct) || pct < 0 || pct > 100) return CR_WRONG_USAGE;
+        auto next = config;
+        next.grade = pct;
+        if (!store_settings(out, next)) return CR_FAILURE;
+        request_redraw();
+        out.print("pgm-lumieres: grade {}%\n", pct);
+        return CR_OK;
+    }
+    if (name == "camera") { // PGM : on | off | <pixels> (décalage fixe de test, 0 pour finir)
+        if (arg == "on" || arg == "off") {
+            auto next = config;
+            next.camera = arg == "on";
+            if (!store_settings(out, next)) return CR_FAILURE;
+            camera_test_px = 0;
+            camera_slow = 1;
+        }
+        else if (arg == "lent") camera_slow = 40;
+        else {
+            int px = 0;
+            if (!parse_number(arg, px) || px < -256 || px > 256) return CR_WRONG_USAGE;
+            camera_test_px = px;
+        }
+        out.print("pgm-lumieres: camera {}{}\n", camera_on ? "on" : "off",
+                  camera_test_px ? " (test " + std::to_string(camera_test_px.load()) + " px)" : std::string());
+        return CR_OK;
+    }
+    auto next = config;
+    if (name == "glow") {
+        next.glow = true;
+        if (arg.empty()) next.glow = !config.glow || glow_failed;
+        else if (arg == "off") next.glow = false;
+        else if (arg == "sdl") next.backend = GlowBackend::Sdl;
+        else if (arg == "d3d9") next.backend = GlowBackend::D3D9;
+        else if (arg == "gl") next.backend = GlowBackend::Gl;
+        else if (arg == "auto") next.backend = GlowBackend::Auto;
+        else if (arg != "on") return CR_WRONG_USAGE;
+        bool ready = next.backend != GlowBackend::D3D9 && sdl_glow_ready;
+#ifdef _WIN32
+        ready |= next.backend != GlowBackend::Sdl && d3d9_ready;
+#endif
+        if (next.glow && !ready) {
+            out.printerr("pgm-lumieres: {} glow backend unavailable\n", settings::backend_name(next.backend));
+            return CR_FAILURE;
+        }
+    } else if (name == "ambient" || name == "night" || name == "bounce") {
+        int &percent = name == "ambient" ? next.ambient : name == "night" ? next.night : next.bounce;
+        if (!parse_number(arg, percent) || percent < 0 || percent > 100)
+            return CR_WRONG_USAGE;
+    } else if (auto *setting = settings::find_switch(next, name)) {
+        if (!parse_switch(arg, *setting))
+            return CR_WRONG_USAGE;
+    } else if (name == "daylength") {
+        if (!parse_number(arg, next.daylength) || !settings::valid_daylength(next.daylength))
+            return CR_WRONG_USAGE;
+    } else if (name == "burnout") {
+        if (arg == "on") {
+            if (next.burnout == 0)
+                next.burnout = gameplay::DEFAULT_BURN_DAYS;
+        } else if (arg == "off") {
+            next.burnout = 0;
+        } else if (!parse_number(arg, next.burnout) || next.burnout < 0) {
+            return CR_WRONG_USAGE;
+        }
+    } else {
+        return CR_WRONG_USAGE;
+    }
+    if (!store_settings(out, next))
+        return CR_FAILURE;
+    if (name == "glow") {
+        glow_failed = false;
+        out.print("pgm-lumieres: glow {} ({})\n", next.glow ? "on" : "off",
+                  settings::backend_name(next.backend));
+    } else if (name == "shadows") {
+        out.print("pgm-lumieres: sun shadows {}\n", next.shadows ? "on" : "off");
+    }
+    request_redraw();
+    return CR_OK;
+}
+
+command_result dflight(color_ostream &out, std::vector<std::string> &params) {
+    if (params.size() == 1 && params[0] == "fixtures")
+        return print_fixtures(out);
+    if (!params.empty() && params[0] == "testlight")
+        return test_light(out, params);
+    if (params.size() == 1 && params[0] == "test") {
+        test_pattern = !test_pattern;
+        invalidate_lighting();
+        request_redraw();
+        out.print("pgm-lumieres: test pattern {}\n", test_pattern ? "on" : "off");
+        return CR_OK;
+    }
+    if (params.size() == 2 && params[0] == "time") {
+        double phase;
+        if (params[1] == "auto")
+            time_override.reset();
+        else if (parse_number(params[1], phase) && phase >= 0 && phase <= 1)
+            time_override = phase;
+        else
+            return CR_WRONG_USAGE;
+        invalidate_lighting();
+        request_redraw();
+        return CR_OK;
+    }
+    if (params.size() == 2 && params[0] == "weather") {
+        using Kind = sky::WeatherKind;
+        const auto &arg = params[1];
+        if (arg == "auto") weather_override.reset();
+        else if (arg == "clear") weather_override = sky::Weather{Kind::Clear};
+        else if (arg == "cloudy") weather_override = sky::Weather{Kind::Cloudy, 0.5f};
+        else if (arg == "rain") weather_override = sky::Weather{Kind::Rain};
+        else if (arg == "snow") weather_override = sky::Weather{Kind::Snow};
+        else if (arg == "fog") weather_override = sky::Weather{Kind::Fog};
+        else return CR_WRONG_USAGE;
+        invalidate_lighting();
+        request_redraw();
+        return CR_OK;
+    }
+    if (params.size() == 2)
+        return change_setting(out, params[0], params[1]);
+    if (params.size() == 1 && params[0] == "glow")
+        return change_setting(out, "glow", "");
+    if (!params.empty())
+        return CR_WRONG_USAGE;
+    const auto active = active_backend.load();
+    out.print("dflight is {}, ambient {}%, test pattern {}, glow {} ({}, active {}), bounce {}%\n",
+              is_enabled ? "on" : "off", config.ambient, test_pattern ? "on" : "off",
+              !config.glow ? "off" : glow_failed ? "unavailable" : "on",
+              settings::backend_name(config.backend),
+              active == GlowBackend::Auto ? "none" : settings::backend_name(active), config.bounce);
+    {
+        std::lock_guard<std::mutex> lock(renderer_name_mutex);
+        std::string why;
+        if (gl_failed) why = gl_error_text;
+        out.print("renderer: {} glow: {}{}\n", renderer_name,
+                  active == GlowBackend::Auto ? "none" : settings::backend_name(active),
+                  gl_failed ? " (gl unavailable: " + why + ")" : std::string());
+    }
+    { // PGM (volet 10) : ligne lue par le module « lumieres » du socle ; couleurs : OpenGL seulement
+#ifdef _WIN32
+        const bool grade_ok = false;
+#else
+        std::lock_guard<std::mutex> lock(renderer_name_mutex);
+        const bool gl = !gl_failed && (renderer_name.empty() || renderer_name == "opengl");
+        const bool grade_ok = gl && !grade_failed;
+#endif
+        out.print("camera {}, grade {}\n", config.camera ? "on" : "off",
+                  grade_ok ? std::to_string(config.grade) + "%" : std::string("unavailable"));
+    }
+    out.print("night {}%, cavern glow {}, sun shadows {}{}\n", config.night,
+              config.fungi ? "on" : "off",
+              !config.shadows ? "off" : sdl_shadows_ready ? "on" : "unavailable",
+              config.shadows && !config.daynight ? " (day/night off)" : "");
+    out.print("time {}, weather {}\n",
+              time_override ? fmt::format("{}", *time_override) : "auto",
+              weather_override ? sky::weather_name(weather_override->kind) : "auto");
+    out.print("day/night {}, cycle {} game days, visitors {}, burnout {} game days (0 off)\n",
+              config.daynight ? "on" : "off",
+              sky::cycle_length(World::isAdventureMode(), config.daylength),
+              config.visitors ? "on" : "off",
+              config.burnout);
+    const auto effect_status = [](bool enabled, bool ready) {
+        return !enabled ? "off" : ready ? "on" : "unavailable";
+    };
+    out.print("rain/snow {}, clouds {}, fog {}, fireflies {}, water {}\n",
+              effect_status(config.rain, sdl_precip_ready),
+              effect_status(config.clouds, sdl_clouds_ready),
+              effect_status(config.fog, sdl_clouds_ready),
+              effect_status(config.fireflies, sdl_precip_ready),
+              effect_status(config.water, sdl_water_ready && !water_failed));
+    if (is_enabled) {
+        out.print("map update: last {:.1f} ms, worst {:.1f} ms since the last report\n",
+                  last_build_ms, worst_build_ms);
+        out.print("peak map read {:.1f} ms, worker {:.1f} ms, core wait {:.1f} ms ({} timeouts)\n",
+                  worst_read_ms, worst_compose_ms, worst_wait_ms, wait_timeouts);
+        worst_build_ms = worst_read_ms = worst_compose_ms = worst_wait_ms = 0;
+        wait_timeouts = 0;
+    }
+    return CR_OK;
+}
+
+int lightPanel(lua_State *L) {
+    if (!is_enabled || !Maps::IsValid() || !World::isFortressMode() || !World::IsSiteLoaded())
+        return 0;
+    auto *b = strict_virtual_cast<df::building_workshopst>(Gui::getAnyBuilding(Core::getTopViewscreen()));
+    if (!b || b->id != luaL_checkinteger(L, 1) || b->type != df::workshop_type::Custom ||
+        b->getBuildStage() < b->getMaxBuildStage())
+        return 0;
+    const auto kind = map_reader::fixture_kind(b);
+    if (kind == fixtures::KINDS)
+        return 0;
+
+    const std::string op = luaL_checkstring(L, 2);
+    if (op == "cover") {
+        auto rect = [L](int i) -> LightCover::Rect {
+            return {int(luaL_checkinteger(L, i)), int(luaL_checkinteger(L, i+1)),
+                    int(luaL_checkinteger(L, i+2)), int(luaL_checkinteger(L, i+3))};
+        };
+        light_cover = {b->id, rect(3), rect(7)};
+        return 0;
+    }
+    const auto base = fixtures::defaults(kind);
+    auto current = gameplay::controls(b->id, kind);
+    const char *error = nullptr;
+    if (op != "read" && op != "stock") {
+        auto next = current;
+        if (op == "toggle")
+            next.on = !next.on;
+        else if (op == "reset")
+            next = base;
+        else {
+            const auto value = luaL_checkinteger(L, 3);
+            if (op == "intensity" && value >= 10 && value <= 150)
+                next.intensity = static_cast<int>(value);
+            else if (op == "size" && value >= 40 && value <= 200)
+                next.size = static_cast<int>(value);
+            else if (op == "colour" && value >= 1 && value <= 9 && value != 5)
+                next.colour = static_cast<fixtures::Colour>(value - 1);
+            else
+                return 0;
+        }
+        if (gameplay::set_controls(b->id, kind, next)) {
+            current = next;
+            invalidate_lighting();
+            request_redraw();
+        } else {
+            static const char *missing[] = {"", "No spare copper", "No spare iron", "No spare tin", "",
+                "No spare gold", "No spare zinc", "No spare nickel", "No spare silver"};
+            error = fixtures::needs_bar(current.colour, next.colour)
+                ? missing[static_cast<int>(next.colour)] : "Could not save light settings.";
+        }
+    }
+    lua_newtable(L);
+    Lua::SetField(L, current.on, -1, "on");
+    Lua::SetField(L, current.intensity, -1, "intensity");
+    Lua::SetField(L, current.size, -1, "size");
+    Lua::SetField(L, static_cast<int>(current.colour)+1, -1, "colour");
+    Lua::SetField(L, static_cast<int>(base.colour)+1, -1, "base");
+    if (error) {
+        lua_pushstring(L, error);
+        lua_setfield(L, -2, "error");
+    }
+    if (op == "stock") {
+        lua_newtable(L);
+        for (int i = 1; i <= static_cast<int>(fixtures::Colour::White); ++i) {
+            lua_pushboolean(L, gameplay::has_bar(static_cast<fixtures::Colour>(i)));
+            lua_rawseti(L, -2, i+1);
+        }
+        lua_setfield(L, -2, "stock");
+    }
+    return 1;
+}
+
+
+} // namespace
+
+DFHACK_PLUGIN_LUA_COMMANDS {
+    DFHACK_LUA_COMMAND(lightPanel),
+    DFHACK_LUA_END
+};
+
+DFhackCExport command_result plugin_save_site_data(color_ostream &) {
+    gameplay::prune_controls();
+    return CR_OK;
+}
+
+// PGM : le socle note le dossier du mod ; s'il a disparu, le joueur s'est désabonné.
+bool mod_removed() {
+    std::ifstream file(Core::getInstance().getHackPath() / "data" / "pgm-lumieres" / "source.txt");
+    std::string folder;
+    if (!std::getline(file, folder) || folder.empty())
+        return false;
+    std::error_code error;
+    return !std::filesystem::exists(
+               std::filesystem::path(std::u8string(folder.begin(), folder.end())) / "info.txt", error) && !error;
+}
+
+DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginCommand> &commands) {
+    commands.push_back(PluginCommand(
+        "pgm-lumieres",
+        "Map lighting. Usage: enable pgm-lumieres; disable pgm-lumieres; pgm-lumieres ambient <0-100>; "
+        "pgm-lumieres night <0-100>; pgm-lumieres fungi <on|off>; pgm-lumieres test; pgm-lumieres glow [auto|d3d9|sdl|on|off]; pgm-lumieres bounce <0-100>; "
+        "pgm-lumieres daynight <on|off>; pgm-lumieres shadows <on|off>; pgm-lumieres daylength <game days>; pgm-lumieres time <0-1|auto>; "
+        "pgm-lumieres weather <clear|cloudy|rain|snow|fog|auto>; pgm-lumieres visitors <on|off>; "
+        "pgm-lumieres <rain|clouds|fog|fireflies|water> <on|off>; "
+        "pgm-lumieres burnout <on|off|days>; pgm-lumieres fixtures; "
+        "pgm-lumieres testlight <stand|copper|iron|tin|[copper_|iron_|tin_]wall_{n,s,e,w}|chandelier|iron_chandelier> <x> <y> <z>; "
+        "pgm-lumieres testlight clear",
+        dflight));
+    const auto path =
+        (Core::getInstance().getHackPath() / "data" / "pgm-lumieres" / "chandelier.png").u8string();
+    chandelier_path.assign(path.begin(), path.end());
+    icons::init();
+    if (!Lua::SafeCallString(out, Core::getInstance().getLuaState(), PANEL_MODULE,
+                             0, 0, true, "@pgm-lumieres-panel"))
+        out.printerr("pgm-lumieres: could not register the light panel\n");
+    if (!load_sdl(out))
+        return CR_FAILURE;
+    init_glow(out);
+    config_path = Core::getInstance().getConfigPath() / "pgm-lumieres.conf";
+    settings::Values initial;
+    if (!settings::load(config_path, initial))
+        out.printerr("pgm-lumieres: could not read dfhack-config/pgm-lumieres.conf\n");
+    apply_settings(initial);
+    // PGM : démarre toujours éteint ; le module « lumieres » du socle fait « enable pgm-lumieres ».
+    // Last, so a failed load leaves no hook behind.
+    if (!INTERPOSE_HOOK(menu_hook, logic).apply(true))
+        out.printerr("pgm-lumieres: could not install the build menu hook\n");
+    return CR_OK;
+}
+
+DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+    flames::restore();
+    // PGM : allumé/éteint n'est pas enregistré, le socle le décide à chaque partie.
+    if (enable && mod_removed()) {
+        out.print("pgm-lumieres: the mod was removed, lighting is off.\n");
+        return CR_FAILURE;
+    }
+    return set_hook(out, enable) ? CR_OK : CR_FAILURE;
+}
+
+DFhackCExport command_result plugin_onupdate(color_ostream &out) {
+    static bool reported_frame_failure = false;
+    const bool failed = frame_failed.load();
+    if (failed && !reported_frame_failure)
+        out.printerr("pgm-lumieres: could not draw the overlay. Cleared render caches. Try zooming in.\n");
+    reported_frame_failure = failed;
+    {
+        std::lock_guard<std::mutex> lock(glow_error_mutex);
+        if (!glow_error.empty()) {
+            out.printerr("pgm-lumieres: glow unavailable for this renderer: {}\n", glow_error);
+            invalidate_lighting();
+            request_redraw();
+            glow_error.clear();
+        }
+        if (!sprite_error.empty()) {
+            out.printerr("pgm-lumieres: chandeliers are not drawn, could not load {}\n", sprite_error);
+            sprite_error.clear();
+        }
+        if (!water_error.empty()) {
+            out.printerr("pgm-lumieres: water unavailable for this renderer: {}\n", water_error);
+            water_error.clear();
+        }
+    }
+    if (is_enabled) {
+        static size_t last_count = 0;
+        if (Maps::IsValid() && last_count != world->buildings.other.WORKSHOP_CUSTOM.size()) {
+            last_count = world->buildings.other.WORKSHOP_CUSTOM.size();
+            gameplay::prune_controls();
+        }
+        map_replaced = first_person_shown();
+        if (!map_replaced)
+            try_update_lighting();
+        if (build_failed && !failure_reported) {
+            out.printerr("pgm-lumieres: could not build lighting. Try zooming in or disabling glow.\n");
+            failure_reported = true;
+        }
+        build_failed = false;
+    }
+    // Redraw real-time effects even when the game clock is stopped.
+    if (is_enabled && !test_pattern && !map_replaced) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto s = current_snapshot();
+        if (s && s->z == *window_z) {
+            // Spores and breathing plants move slowly, so they need fewer frames.
+            const bool particles = s->particles.weather_active();
+            const bool animating = !s->particles.motes.empty() || particles || (s->atmosphere && s->atmosphere->active()) ||
+                                   (s->water.has_water && !water_failed) ||
+                                   (glow_on && !glow_failed && s->glow.animated());
+            const auto interval = particles ? PARTICLE_INTERVAL : ANIMATION_INTERVAL;
+            if (animating && now - last_animation >= interval) {
+                last_animation = now;
+                request_redraw();
+            }
+        }
+    }
+    return CR_OK;
+}
+
+DFhackCExport command_result plugin_onstatechange(color_ostream &, state_change_event event) {
+    if (event == SC_MAP_UNLOADED) {
+        test_lights.clear();
+        gameplay::reset_site();
+        if (Core::getInstance().isWorldLoaded())
+            icons::disable();
+        else
+            icons::on_unload();
+        unload();
+        release_render(false);
+    }
+    if (event == SC_WORLD_UNLOADED)
+        icons::on_unload();
+    if (event == SC_MAP_LOADED)
+        glow_failed = false;
+    return CR_OK;
+}
+
+DFhackCExport command_result plugin_shutdown(color_ostream &out) {
+    flames::restore();
+    if (!set_hook(out, false) || !INTERPOSE_HOOK(menu_hook, logic).apply(false))
+        return CR_FAILURE;
+    INTERPOSE_HOOK(overlay_hook, update_all).remove(); // déchargement seulement
+    INTERPOSE_HOOK(viewport_hook, update_full_viewport).remove();
+    INTERPOSE_HOOK(fortress_hook, render).remove();
+    INTERPOSE_HOOK(fortress_hook, feed).remove();
+    icons::disable();
+    gameplay::reset_site();
+    glow_on = false;
+    if (!release_render(true))
+        return glow::pin_module() ? CR_OK : CR_FAILURE;
+    sdl = nullptr;
+    return CR_OK;
+}

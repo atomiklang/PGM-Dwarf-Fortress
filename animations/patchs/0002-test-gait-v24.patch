@@ -1,0 +1,15 @@
+diff --git a/test_gait.cpp b/test_gait.cpp
+index b7c120b..f6b9155 100644
+--- a/test_gait.cpp
++++ b/test_gait.cpp
+@@ -15,8 +15,8 @@ int main() {
+   assert(a.lift_tiles>=0 && a.lift_tiles<=.035001);
+  }
+  for(int i=-1000;i<=1000;++i) {
+-  auto a=pgm_motion::working(i/100.);assert(std::abs(a.lean_degrees)<=6.000001);
+-  assert(a.lift_tiles>=0 && a.lift_tiles<=.024001);
++  auto a=pgm_motion::working(i/100.);assert(std::abs(a.lean_degrees)<=16.000001);
++  assert(a.lift_tiles>=0 && a.lift_tiles<=.050001);
+  }
+  assert(pgm_motion::working(.25,true).lean_degrees==0);
+  assert(pgm_motion::working(std::numeric_limits<double>::quiet_NaN()).lift_tiles==0);

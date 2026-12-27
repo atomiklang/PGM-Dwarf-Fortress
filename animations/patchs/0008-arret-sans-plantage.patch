@@ -1,0 +1,67 @@
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index dc98514..7a5fa92 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -1001,6 +1001,11 @@ void render_interpolated_world(df::renderer_2d_base *renderer) {
+     previous_coverage = std::move(coverage);
+ }
+ 
++// Le rendu tourne sur son propre fil : couper le module pendant une image effaçait les fonctions SDL
++// sous ses pieds (plantage, adresse 0). Le rendu et l'allumage s'excluent donc.
++std::mutex rendu_mutex;
++bool rendu_pret = false;   // protégé par rendu_mutex
++
+ struct renderer_hook : df::renderer_2d_base {
+     typedef df::renderer_2d_base interpose_base;
+     DEFINE_VMETHOD_INTERPOSE(void, update_all, ());
+@@ -1010,7 +1015,10 @@ IMPLEMENT_VMETHOD_INTERPOSE(renderer_hook, update_all);
+ 
+ void renderer_hook::interpose_fn_update_all() {
+     // update_all is the existing UI stage, so world correction must run first.
+-    render_interpolated_world(this);
++    {
++        std::lock_guard<std::mutex> lock(rendu_mutex);
++        if (rendu_pret) render_interpolated_world(this);
++    }
+     INTERPOSE_NEXT(update_all)();
+ }
+ 
+@@ -1161,6 +1169,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+             out.printerr("Disable official smooth-movement before enabling pgm-animations.\n");
+             return CR_FAILURE;
+         }
++        std::lock_guard<std::mutex> lock(rendu_mutex);
+         reset_state();
+         if (!load_sdl(out))
+             return CR_FAILURE;
+@@ -1169,8 +1178,12 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+             clear_sdl_bindings();
+             return CR_FAILURE;
+         }
++        rendu_pret = true;
+     } else {
+-        INTERPOSE_HOOK(renderer_hook, update_all).remove();
++        // Le crochet reste posé : le retirer efface le lien vers la fonction d'origine, que l'autre fil
++        // peut être en train de suivre. Il ne fait plus que passer la main.
++        std::lock_guard<std::mutex> lock(rendu_mutex);
++        rendu_pret = false;
+         reset_state();
+         clear_sdl_bindings();
+         if (gps != nullptr)
+@@ -1267,7 +1280,6 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+             if(!geste && !u->social_activities.empty()) geste=2;
+             if(geste==1){ next[key]=pgm_motion::hopping(double((fc+u->id*3)%30)/30); continue; }
+             if(geste==2){ next[key]=pgm_motion::chatting(double((fc+u->id*11)%90)/90); continue; }
+-            if(!j){ next[key]=pgm_motion::idle(double((fc+u->id*13)%160)/160); }
+         }
+     }
+     for (const auto &[k,n] : par_case) if (n>1) next_picks.erase(k);
+@@ -1276,5 +1288,7 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+ }
+ 
+ DFhackCExport command_result plugin_shutdown(color_ostream &out) {
+-    return plugin_enable(out, false);
++    const auto res = plugin_enable(out, false);
++    INTERPOSE_HOOK(renderer_hook, update_all).remove();   // déchargement seulement
++    return res;
+ }

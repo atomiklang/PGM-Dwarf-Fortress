@@ -1,0 +1,451 @@
+diff --git a/pgm-visuel.cpp b/pgm-visuel.cpp
+index fd6ac4a..8a001ae 100644
+--- a/pgm-visuel.cpp
++++ b/pgm-visuel.cpp
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: Zlib
+ // pgm-visuel : tous les effets visuels PGM en natif (remplace pgm-lumiere et la partie dessin de Detailed Weather).
+-//  * météo : neige au sol à bords doux, pluie et neige qui tombent, ciel couvert, éclairs
+-//  * lumière : jour/nuit en dégradé, halos chauds (forges, fours, magma), pénombre souterraine
++//  * météo : neige au sol à bords doux, éclairs d'orage, sol mouillé, givre, glace
++//  * nuit, halos, pluie et neige qui tombent, brume, eau et magma : faits par pgm-lumieres (Luca)
+ //  * repères : pentes (flèches), aquifères et magma sous les pieds, glace, lave animée, miasme
+ //  * combat : éclats d'impact ; chantier : alerte d'éboulement (cases en rouge + annonce)
+ // Principe : tous les dessins sont fabriqués une seule fois à l'activation ; à chaque image, on
+@@ -79,17 +79,13 @@ constexpr int NEIGE_PLEINE = 60;
+ 
+ // ---------- réglages (commande pgm-visuel <effet> on|off) ----------
+ std::map<std::string, bool> R = {
+-    {"neige", true}, {"chute", true}, {"lumiere", true}, {"halos", true}, {"pentes", true},
+-    {"lave", true}, {"sous-sol", true}, {"glace", true}, {"miasme", true}, {"vagues", false}, {"impacts", true},
+-    {"eboulement", true}, {"meteo", true}, {"loupiotes", true}, {"brume", true}, {"givre", true}, {"mouille", true}, {"teinte", true}, {"herbe", true}};
++    {"neige", true}, {"pentes", true}, {"sous-sol", true}, {"glace", true}, {"miasme", true}, {"impacts", true},
++    {"eboulement", true}, {"eclairs", true}, {"givre", true}, {"mouille", true}, {"teinte", true}, {"herbe", true}};
+ bool on(const char *k) { return R[k]; }
+ int force_meteo = 0;      // 0 = jeu, 1 = pluie, 2 = neige, 3 = orage
+-int heure_forcee = -1;    // -1 = heure du jeu
+ bool sol_test = false;
+ int givre_test = 0;   // banc : force du givre partout dehors (0 = vrai froid)
+ float mouille = 0; int32_t mouille_tick = -1; int mouille_force = -1;
+-struct SourceTest { int x, y, z; float R, S; };
+-std::vector<SourceTest> sources_test;   // banc : sources ajoutées à la main    // motif de neige (banc : la neige injectée fond tout de suite)
+ uint64_t images = 0;
+ 
+ // ---------- outils de dessin ----------
+@@ -135,40 +131,12 @@ template <class F> long dessin(F f) {
+ 
+ // ---------- tous les dessins ----------
+ constexpr int NV = 5, VAR = 4, IMG = 8;     // neige : niveaux par coin, variantes, images d'animation
+-constexpr int Q = 6;                         // ombre : niveaux par coin (0..Q)
+-std::vector<long> t_neige, t_ombre_n, t_ombre_o;
+-std::array<std::array<long, IMG>, VAR> t_pluie{}, t_flocon{};
+-std::array<long, 13> t_halo{};
+-std::array<std::array<long, IMG>, 4> t_ecume{};   // vagues : 4 forces x images d'animation
++std::vector<long> t_neige;
++std::array<long, 6> t_mouille{};   // sol mouillé dehors, niveaux 1..5
++long t_eclair = 0;
+ std::unordered_map<uint32_t, long> t_teinte;   // aplats de couleur (sol selon la pierre, herbe selon le climat)
+ int force_teinte = 20, force_herbe = 16;      // en %
+-std::unordered_map<uint64_t, long> t_chaud;   // dégradés (ombre + chaleur + brume), faits à la première demande
+-// Une tuile = ombre (4 coins 0..6) + chaleur du feu (4 coins 0..3) + brume (4 coins 0..3), tout en dégradé.
+-long tex_chaude(bool dehors, int a, int b, int c, int d, int wa, int wb, int wc, int wd, int ton = 0,
+-                int fa = 0, int fb = 0, int fc = 0, int fd = 0) {
+-    const uint64_t cle = uint64_t(((fa * 8 + fb) * 8 + fc) * 8 + fd) << 32 | uint64_t(ton) << 26 | (dehors ? 1ull << 24 : 0) |
+-                         uint64_t(((a * 7 + b) * 7 + c) * 7 + d) << 8 | uint64_t(((wa * 4 + wb) * 4 + wc) * 4 + wd);
+-    auto it = t_chaud.find(cle);
+-    if (it != t_chaud.end()) return it->second;
+-    if (t_chaud.size() > 40000) return 0;   // garde-fou mémoire
+-    const float tt = ton / 3.f;   // 0 nuit .. 1 crépuscule
+-    const float br = dehors ? 10 + 80 * tt : 8, bg = dehors ? 16 + 24 * tt : 6, bb = dehors ? 44 + 16 * tt : 12, amax = dehors ? 185 : 190;
+-    const long t = dessin([&](int x, int y) {
+-        const float fx = (x + .5f) / PX, fy = (y + .5f) / PX;
+-        auto bil = [&](int p, int q, int r, int u) { return (p * (1 - fx) + q * fx) * (1 - fy) + (r * (1 - fx) + u * fx) * fy; };
+-        const float ad = amax * bil(a, b, c, d) / 6.f, aw = 80 * bil(wa, wb, wc, wd) / 3.f;
+-        // brume : grain léger pour qu'elle ne soit pas un aplat
+-        const float af = 95 * bil(fa, fb, fc, fd) / 6.f * (0.85f + 0.3f * hash2(x, y, 77));
+-        const float tot = ad + aw + af + 1;
+-        const float r = (br * ad + 255 * aw + 196 * af) / tot, g = (bg * ad + 140 * aw + 202 * af) / tot, bl = (bb * ad + 40 * aw + 214 * af) / tot;
+-        return rgba(int(r), int(g), int(bl), int(std::min(235.f, std::max({ad, aw, af}) + .25f * std::min({ad + aw, af}))));
+-    });
+-    t_chaud[cle] = t;
+-    return t;
+-}
+-std::array<long, 6> t_soir{};
+ std::array<long, 24> t_fleche{};   // 0..7 montée, 16..23 descente
+-std::array<long, 12> t_lave{};
+ long t_aquifere = 0, t_magma = 0;
+ std::array<std::array<long, 4>, 4> t_glace{};
+ std::array<std::array<long, 8>, 4> t_miasme{};
+@@ -192,51 +160,9 @@ void dessiner_tout() {
+             return rgba(int(196 + 59 * l * l), int(207 + 48 * l * l), int(224 + 31 * l), int(a * 235));
+         });
+     }
+-    // écume des vagues (notre version de Flowing Waves) : nappes blanches qui frémissent, plus denses quand la vague est forte
+-    for (int lv = 0; lv < 4; ++lv) for (int f = 0; f < IMG; ++f)
+-        t_ecume[lv][f] = dessin([&](int x, int y) {
+-            const float n = bruit(x + f * 1.7f, y + f * 0.9f, 11 + lv);
+-            const float m = bruit(x * 2.f + f * 3.1f, y * 2.f, 23);
+-            const float seuil = 0.62f - lv * 0.1f;
+-            const float a = std::clamp((n * 0.75f + m * 0.35f - seuil) / 0.16f, 0.f, 1.f);
+-            const float l = std::clamp(0.9f + (m - 0.5f) * 0.3f, 0.75f, 1.f);
+-            return rgba(int(225 * l + 30), int(235 * l + 20), 255, int(a * (110 + lv * 35)));
+-        });
+-    // pluie et flocons (raccord vertical : même dessin sur toute une colonne)
+-    for (int v = 0; v < VAR; ++v) for (int f = 0; f < IMG; ++f) {
+-        Px p(PX * PX, 0);
+-        for (int d = 0; d < 3; ++d) {
+-            const int x0 = int(hash2(v, d, 11) * (PX - 2)) + 1, y0 = int(hash2(v, d, 12) * PX) + f * (PX / IMG);
+-            for (int t = 0; t < 7; ++t) { const int y = (y0 + t) % PX, x = (x0 + (y0 + t) / 12) % PX; p[y * PX + x] = rgba(170, 195, 230, 40 + t * 22); }
+-        }
+-        t_pluie[v][f] = enr(p);
+-        std::fill(p.begin(), p.end(), 0);
+-        for (int d = 0; d < 4; ++d) {
+-            const float ph = hash2(v, d, 21) * 6.283f;
+-            const int y = (int(hash2(v, d, 22) * PX) + f * 4) % PX;
+-            const int x = (int(hash2(v, d, 23) * (PX - 4)) + 2 + int(std::lround(1.5 * std::sin(ph + f * 0.785)))) % PX;
+-            const int ta = d % 2 ? 2 : 1;
+-            for (int dy = 0; dy <= ta; ++dy) for (int dx = 0; dx <= ta; ++dx)
+-                p[((y + dy) % PX) * PX + (x + dx) % PX] = rgba(250, 252, 255, ta == 2 && dx != 1 && dy != 1 ? 90 : 220);
+-        }
+-        t_flocon[v][f] = enr(p);
+-    }
+-    // ombre en dégradé (nuit dehors 'n', pénombre dessous 'o'), coins 0..Q
+-    auto grad = [&](int r, int g, int b, int amax, std::vector<long> &out) {
+-        out.assign((Q + 1) * (Q + 1) * (Q + 1) * (Q + 1), 0);
+-        for (int k = 1; k < int(out.size()); ++k) {
+-            const int d = k % (Q + 1), c = k / (Q + 1) % (Q + 1), bb = k / (Q + 1) / (Q + 1) % (Q + 1), a = k / (Q + 1) / (Q + 1) / (Q + 1);
+-            out[k] = dessin([&](int x, int y) {
+-                const float fx = (x + .5f) / PX, fy = (y + .5f) / PX;
+-                const float v = ((a * (1 - fx) + bb * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy) / Q;
+-                return rgba(r, g, b, int(amax * v + 0.5f));
+-            });
+-        }
+-    };
+-    grad(10, 16, 44, 185, t_ombre_n);
+-    grad(8, 6, 12, 190, t_ombre_o);
+-    for (int n = 1; n <= 12; ++n) { const int a = 70 * n / 12; t_halo[n] = dessin([&](int, int) { return rgba(255, 150, 50, a); }); }
+-    for (int n = 1; n <= 5; ++n) { const int a = 90 * n / 12; t_soir[n] = dessin([&](int, int) { return rgba(120, 60, 20, a); }); }
++    // sol mouillé (voile sombre, 5 niveaux) et éclair (voile blanc bleuté)
++    for (int n = 1; n <= 5; ++n) t_mouille[n] = dessin([&](int, int) { return rgba(18, 22, 28, 7 * n); });
++    t_eclair = dessin([&](int, int) { return rgba(225, 232, 255, 120); });
+     // pentes en fondu : la case s'éclaire doucement côté haut et s'assombrit côté bas (relief), avec une
+     // petite flèche aux bords flous ; descente (haut de pente) : voile bleuté qui file vers le bas
+     for (int dir : {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23}) {
+@@ -264,18 +190,6 @@ void dessiner_tout() {
+             return rgba(int(r), int(g), int(b), int(a));
+         });
+     }
+-    // lave (12 images)
+-    for (int i = 0; i < 12; ++i) {
+-        const float t = i / 12.f * 6.2832f;
+-        t_lave[i] = dessin([&](int px, int py) {
+-            const float u = px / float(PX) * 6.2832f, v = py / float(PX) * 6.2832f;
+-            const float n = std::sin(u * 2 + t) * std::cos(v * 2 - t) + .6f * std::sin((u + v) * 3 - t * 2) + .4f * std::cos(u * 5 - v * 3 + t);
+-            if (n > 1.0f) return rgba(255, 240, 150, 215);
+-            if (n > .45f) return rgba(255, 170, 40, 140);
+-            if (n < -1.0f) return rgba(60, 14, 6, 150);
+-            return rgba(230, 80, 20, 50);
+-        });
+-    }
+     // aquifère (gouttes bleues) / magma dessous (braises)
+     const int pts[4][2] = {{6, 7}, {24, 10}, {14, 22}, {27, 26}};
+     t_aquifere = dessin([&](int px, int py) {
+@@ -348,7 +262,7 @@ void dessiner_tout() {
+ 
+ void liberer() {
+     for (auto h : handles) Textures::deleteHandle(h);
+-    handles.clear(); nos.clear(); t_chaud.clear(); t_teinte.clear(); t_neige.clear(); t_ombre_n.clear(); t_ombre_o.clear();
++    handles.clear(); nos.clear(); t_teinte.clear(); t_neige.clear();
+ }
+ 
+ long tex_teinte(uint16_t c, int force, unsigned bords) {
+@@ -391,24 +305,20 @@ df::tiletype_shape forme(int x, int y, int z) {
+ struct Vue {
+     int x0 = 0, y0 = 0, z = -1, w = 0, h = 0;
+     uint32_t quand = 0;
+-    std::vector<uint8_t> neige, dehors, cache, lave, glace, sous, givre, eau, ecume;   // ecume : vagues et écume de mer (densité 0..100)
++    std::vector<uint8_t> neige, dehors, cache, glace, sous, givre, eau;
+     std::vector<uint16_t> teinte;   // couleur RGB 4-4-4 + 1 (0 = aucune) : pierre/terre du sol ou herbe selon le climat   // sous : 1 aquifère, 2 magma
+     std::vector<int8_t> pente;                                      // -1 aucune
+-    std::vector<float> halo, chaud;   // lumière (0..1) ; part chaude (feu, magma)
+     int meteo = 0; float couvert = 0; bool orage = false;
+ } V;
+ 
+-const std::unordered_set<int> CHAUD_F = {int(df::furnace_type::WoodFurnace), int(df::furnace_type::Smelter), int(df::furnace_type::GlassFurnace),
+-    int(df::furnace_type::Kiln), int(df::furnace_type::MagmaSmelter), int(df::furnace_type::MagmaGlassFurnace), int(df::furnace_type::MagmaKiln)};
+-const std::unordered_set<int> CHAUD_W = {int(df::workshop_type::MetalsmithsForge), int(df::workshop_type::MagmaForge)};
+ 
+ void lire_vue(df::graphic_viewportst *vp, uint32_t now) {
+     const int x0 = *window_x, y0 = *window_y, z = *window_z, w = vp->dim_x, h = vp->dim_y;
+     if (V.z == z && V.x0 == x0 && V.y0 == y0 && V.w == w && V.h == h && now - V.quand < 500) return;
+     V.x0 = x0; V.y0 = y0; V.z = z; V.w = w; V.h = h; V.quand = now;
+     const size_t n = size_t(w) * h;
+-    V.neige.assign(n, 0); V.dehors.assign(n, 0); V.cache.assign(n, 0); V.lave.assign(n, 0);
+-    V.glace.assign(n, 0); V.sous.assign(n, 0); V.givre.assign(n, 0); V.eau.assign(n, 0); V.ecume.assign(n, 0); V.teinte.assign(n, 0); V.pente.assign(n, -1); V.halo.assign(n, 0); V.chaud.assign(n, 0);
++    V.neige.assign(n, 0); V.dehors.assign(n, 0); V.cache.assign(n, 0);
++    V.glace.assign(n, 0); V.sous.assign(n, 0); V.givre.assign(n, 0); V.eau.assign(n, 0); V.teinte.assign(n, 0); V.pente.assign(n, -1);
+     // météo : pluie/neige sur les 25 cellules autour de la carte
+     int cellules = 0; const df::weather_type wt = (*current_weather)[2][2];
+     for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) { auto t = (*current_weather)[i][j]; cellules += t == df::weather_type::Rain || t == df::weather_type::Snow; }
+@@ -454,10 +364,6 @@ void lire_vue(df::graphic_viewportst *vp, uint32_t now) {
+             // Le rendu natif de la canopée gère sa propre neige. Le tapis
+             // opaque de neige au sol recouvrirait les cases des branches.
+             V.neige[k] = mat == df::tiletype_material::TREE ? 0 : uint8_t(std::min(a, 255));
+-            if (liquide_magma(d)) {
+-                const auto o = b->occupancy[i][j];
+-                V.lave[k] = !(o.bits.building != df::tile_building_occ::None || o.bits.item || o.bits.unit);
+-            }
+             if (tileMaterial(tt) == df::tiletype_material::FROZEN_LIQUID) V.glace[k] = 1;
+             V.eau[k] = d.bits.flow_size > 0;
+             // teinte : sol, escalier ou rampe en pierre/terre naturelle -> couleur de sa matière ; herbe -> climat
+@@ -492,7 +398,7 @@ void lire_vue(df::graphic_viewportst *vp, uint32_t now) {
+                 if (c <= 0) V.givre[k] = uint8_t(std::clamp(int(1 - c / 4), 1, 3));
+                 if (givre_test) V.givre[k] = uint8_t(std::clamp(givre_test, 1, 3));
+             }
+-            if (!V.lave[k]) {
++            if (!liquide_magma(d)) {
+                 if (d.bits.water_table && sh == df::tiletype_shape::WALL) V.sous[k] = 1;
+                 else if (dessous && liquide_magma(dessous->designation[i][j])) V.sous[k] = 2;
+             }
+@@ -515,67 +421,6 @@ void lire_vue(df::graphic_viewportst *vp, uint32_t now) {
+             }
+         }
+     }
+-    // sources de lumière : même dessin que les loupiotes (cercle doux, sans bord), rayon et force selon la source
+-    auto lumiere = [&](int cx, int cy, float RA, float S, bool feu = true) {
+-        const int r = int(std::ceil(RA));
+-        for (int dx = -r; dx <= r; ++dx) for (int dy = -r; dy <= r; ++dy) {
+-            const int x = cx - x0 + dx, y = cy - y0 + dy;
+-            if (x < 0 || y < 0 || x >= w || y >= h) continue;
+-            const float q = float(dx * dx + dy * dy) / (RA * RA);
+-            if (q >= 1) continue;
+-            float &v = V.halo[size_t(x) * h + y];
+-            const float l = S * (1 - q) * (1 - q);
+-            v = 1 - (1 - v) * (1 - l);          // plusieurs sources s'additionnent en douceur
+-            if (feu) { float &c = V.chaud[size_t(x) * h + y]; c = 1 - (1 - c) * (1 - l); }
+-        }
+-    };
+-    for (auto *b : world->buildings.all) {
+-        if (!b || b->z != z || b->x2 < x0 - 9 || b->x1 > x0 + w + 9 || b->y2 < y0 - 9 || b->y1 > y0 + h + 9) continue;
+-        if (b->getBuildStage() < b->getMaxBuildStage()) continue;   // chantier pas fini : pas encore de feu
+-        float RA = 0, S = 0;
+-        std::string code;
+-        if (auto *f = virtual_cast<df::building_furnacest>(b)) {
+-            switch (f->type) {
+-                case df::furnace_type::WoodFurnace: RA = 4.5f; S = .55f; break;
+-                case df::furnace_type::Smelter: case df::furnace_type::Kiln: case df::furnace_type::GlassFurnace: RA = 5.5f; S = .7f; break;
+-                case df::furnace_type::MagmaSmelter: case df::furnace_type::MagmaKiln: case df::furnace_type::MagmaGlassFurnace: RA = 7.5f; S = .85f; break;
+-                case df::furnace_type::Custom: if (auto *d = df::building_def::find(f->custom_type)) code = d->code; break;
+-                default: break;
+-            }
+-        } else if (auto *ws = virtual_cast<df::building_workshopst>(b)) {
+-            if (ws->type == df::workshop_type::MetalsmithsForge) { RA = 5.5f; S = .7f; }
+-            else if (ws->type == df::workshop_type::MagmaForge) { RA = 7.5f; S = .85f; }
+-            else if (ws->type == df::workshop_type::Custom) if (auto *d = df::building_def::find(ws->custom_type)) code = d->code;
+-        }
+-        if (code == "BLAST_FURNACE_FFF") { RA = 7.5f; S = .85f; }
+-        else if (code.find("CAMPFIRE") != std::string::npos) { RA = 6.f; S = .75f; }
+-        else if (code.find("FORGE") != std::string::npos || code.find("FURNACE") != std::string::npos) { RA = 5.5f; S = .7f; }
+-        if (S > 0) lumiere((b->x1 + b->x2) / 2, (b->y1 + b->y2) / 2, RA, S);
+-    }
+-    for (auto &t : sources_test) if (t.z == z) lumiere(t.x, t.y, t.R, t.S);
+-    // torches sur pied (Decoration Emporium : 1 bois + 1 pierre) posées au sol ou installées
+-    for (auto *it : world->items.other[df::items_other_id::TOOL]) {
+-        auto *tool = virtual_cast<df::item_toolst>(it);
+-        if (!tool || !tool->subtype) continue;
+-        const bool lanterne = tool->subtype->id == "ITEM_TOOL_LANTERNE_PGM";
+-        if (!lanterne && tool->subtype->id.find("TORCH") == std::string::npos) continue;
+-        if (!(it->flags.bits.on_ground || it->flags.bits.in_building)) continue;
+-        const df::coord pos = Items::getPosition(it);
+-        if (pos.z == z && pos.x >= x0 - 7 && pos.x <= x0 + w + 7 && pos.y >= y0 - 7 && pos.y <= y0 + h + 7) lumiere(pos.x, pos.y, lanterne ? 5.f : 6.f, lanterne ? .7f : .75f);
+-    }
+-    // magma et feu : le magma éclaire fort (échantillon une case sur deux), le feu un peu moins
+-    for (int x = 0; x < w; x += 2) for (int y = 0; y < h; y += 2) {
+-        auto *d = Maps::getTileDesignation(x0 + x, y0 + y, z);
+-        if (d && !d->bits.hidden && d->bits.flow_size > 2 && d->bits.liquid_type == df::tile_liquid::Magma) lumiere(x0 + x, y0 + y, 6.f, .7f);
+-    }
+-    for (auto *fl : *flows)   // vagues et écume de mer : on note la densité, dessinée plus tard
+-        if (fl && fl->density > 0 && fl->pos.z == z && (fl->type == df::flow_type::OceanWave || fl->type == df::flow_type::SeaFoam)) {
+-            const int x = fl->pos.x - x0, y = fl->pos.y - y0;
+-            if (x >= 0 && y >= 0 && x < w && y < h) { auto &e = V.ecume[size_t(x) * h + y]; e = uint8_t(std::max<int>(e, std::min<int>(100, fl->density))); }
+-        }
+-    for (auto *fl : *flows)
+-        if (fl && fl->density > 0 && fl->pos.z == z && (fl->type == df::flow_type::Fire || fl->type == df::flow_type::Dragonfire))
+-            lumiere(fl->pos.x, fl->pos.y, 5.f, std::min(.85f, .4f + fl->density / 200.f));
+ }
+ 
+ // ---------- éclairs ----------
+@@ -590,22 +435,6 @@ bool eclair(uint32_t now) {
+     return age < 90 || (age > 170 && age < 260);
+ }
+ 
+-// ---------- moment de la journée ----------
+-// Heure et saison : le jour dure 1200 ticks ; lever et coucher du soleil changent avec la saison.
+-// nuit : force du voile (0 jour .. 1 nuit noire) ; soir : lumière dorée/violette de l'aube et du crépuscule.
+-void moment(float &nuit, float &soir) {
+-    const float h = heure_forcee >= 0 ? float(heure_forcee) : (*cur_year_tick % 1200) / 1200.f * 24;
+-    const int saison = std::clamp(int(*cur_year_tick / 100800), 0, 3);           // printemps, été, automne, hiver
+-    const float lever[4] = {6.f, 4.5f, 6.5f, 8.f}, coucher[4] = {18.5f, 20.5f, 18.f, 16.5f};
+-    const float L = lever[saison], C = coucher[saison];
+-    auto lisse = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.f, 1.f); return t * t * (3 - 2 * t); };
+-    if (h < L - 1.5f || h > C + 2.5f) nuit = 1;
+-    else if (h < L + .5f) nuit = 1 - lisse(L - 1.5f, L + .5f, h);           // aube : le voile se lève
+-    else if (h < C - .5f) nuit = 0;
+-    else nuit = lisse(C - .5f, C + 2.5f, h);                                  // crépuscule : il tombe doucement
+-    soir = std::max(std::max(0.f, 1 - std::fabs(h - L) / 1.5f), std::max(0.f, 1 - std::fabs(h - C) / 1.8f));
+-}
+-
+ // ---------- impacts de combat ----------
+ struct Impact { int x, y, z, gx, gy; uint32_t debut; };
+ std::vector<Impact> impacts;
+@@ -715,10 +544,9 @@ void poser(df::graphic_viewportst *vp, uint32_t now) {
+     int32_t *const A = vp->screentexpos_signpost, *const B = vp->screentexpos_designation, *const SP = vp->screentexpos_spatter;
+     int32_t *const C = vp->screentexpos_interface;
+     int32_t *const T = vp->screentexpos_top_shadow;
+-    int32_t *const HF = vp->screentexpos_high_flow;   // vagues du jeu (carrés turquoise)   // au-dessus des bâtiments, sous A : repli de l'ombre
+     auto *const SF = vp->screentexpos_spatter_flag;
+     const int DX = vp->dim_x, DY = vp->dim_y;
+-    if (!A || !B || !C || !T || !HF || !SP || !SF || DX != V.w || DY != V.h) return;
++    if (!A || !B || !C || !T || !SP || !SF || DX != V.w || DY != V.h) return;
+     const int x0 = V.x0, y0 = V.y0, z = V.z;
+     // créatures (et leurs voisines) : pas de dessin opaque par-dessus (pgm-motion les fait glisser entre deux cases)
+     std::vector<uint8_t> occupe(size_t(DX) * DY, 0);
+@@ -738,45 +566,10 @@ void poser(df::graphic_viewportst *vp, uint32_t now) {
+             if (x >= 0 && y >= 0 && x < DX && y < DY) chantier[size_t(x) * DY + y] = 1;
+         }
+     }
+-    // loupiotes : chaque créature porte une petite lumière douce (cercle), qui suit ses déplacements
+-    std::vector<float> loupiote(size_t(DX) * DY, 0.f);
+-    if (on("loupiotes"))
+-        for (auto *u : world->units.active) {
+-            if (!u || u->pos.z != z || u->flags1.bits.inactive) continue;
+-            const int ux = u->pos.x - x0, uy = u->pos.y - y0;
+-            for (int ox = -4; ox <= 4; ++ox) for (int oy = -4; oy <= 4; ++oy) {
+-                const int x = ux + ox, y = uy + oy;
+-                if (x < 0 || y < 0 || x >= DX || y >= DY) continue;
+-                const float r = std::sqrt(float(ox * ox + oy * oy)) / 3.4f;
+-                if (r >= 1) continue;
+-                const float l = .42f * (1 - r * r) * (1 - r * r);   // décroissance douce, sans bord
+-                float &v = loupiote[size_t(x) * DY + y]; v = 1 - (1 - v) * (1 - l);
+-            }
+-        }
+-    // ombre aux coins (moyenne des 4 cases autour)
+-    float nuit, soir; moment(nuit, soir);
+-    float nuitf = nuit * 10.f / 12;
+-    if (on("meteo")) nuitf += V.couvert * (V.orage ? .6f : .4f) * (1 - nuitf);
+-    const float st = 7.f / 12;
+     const float mouille_v = mouille_force >= 0 ? mouille_force / 100.f : mouille;
+-    const bool flash = on("meteo") && eclair(now);
+-    auto D = [&](int x, int y) -> float {
+-        x = std::clamp(x, 0, DX - 1); y = std::clamp(y, 0, DY - 1);
+-        const size_t k = size_t(x) * DY + y;
+-        const float hk = (V.cache[k] || !on("halos")) ? 0 : V.halo[k];
+-        const float base = V.dehors[k] ? std::min(1.f, nuitf + (on("mouille") && !V.eau[k] ? mouille_v * .16f * (1 - nuitf) : 0.f)) : st;
+-        return base * (1 - hk) * (1 - loupiote[k]);
+-    };
+-    const int ns = int(soir * 5 + .5f);
+-    // brume : forte pluie, orage, neige ; brume du matin à l'aube ; nappes qui dérivent lentement
+-    float brume = 0;
+-    if (on("brume")) {
+-        if (V.meteo == 1) brume = V.orage ? .6f : (V.couvert > .6f ? .45f : .25f);
+-        else if (V.meteo == 2) brume = .35f;
+-        const float hh = heure_forcee >= 0 ? float(heure_forcee) : (*cur_year_tick % 1200) / 1200.f * 24;
+-        if (hh < 12) brume = std::max(brume, .4f * soir);
+-    }
+-        const int f_pluie = (now / 70) % IMG, f_neige = (now / 140) % IMG, f_lave = (now / 120) % 12;
++    const int n_mouille = on("mouille") ? std::clamp(int(mouille_v * 5 + .5f), 0, 5) : 0;
++    const bool flash = on("eclairs") && eclair(now);
++    const int f_neige = (now / 140) % IMG;
+     // miasme : densité par case visible
+     std::unordered_map<size_t, int> miasme;
+     if (on("miasme"))
+@@ -840,55 +633,20 @@ void poser(df::graphic_viewportst *vp, uint32_t now) {
+         }
+         if (ts) { if (SP[i] == 0 || nos.count(SP[i]) || V.neige[k]) { SP[i] = int32_t(ts); if (V.neige[k]) SF[i].whole = 0; } }
+         else if (nos.count(SP[i])) SP[i] = 0;
+-        // 2) lumière : sur le calque du haut (B) pour tout assombrir (eau, chariot, hauts de pente),
+-        //    sauf près des créatures (pgm-motion les fait glisser) : là, sous elles (A), créature lisible.
++        // 2) voile météo dehors (nuit, halos, pluie : pgm-lumieres) : éclair, sol mouillé
+         long lum = 0;
+-        if (on("lumiere") && !(flash && V.dehors[k])) {
+-            const float h = (V.cache[k] || !on("halos")) ? 0 : V.halo[k];
+-            (void)h;
+-            {
+-                auto q = [&](float v) { return std::clamp(int(v * Q + .5f), 0, Q); };
+-                const int a = q((D(x - 1, y - 1) + D(x, y - 1) + D(x - 1, y) + D(x, y)) / 4);
+-                const int b = q((D(x, y - 1) + D(x + 1, y - 1) + D(x, y) + D(x + 1, y)) / 4);
+-                const int c = q((D(x - 1, y) + D(x, y) + D(x - 1, y + 1) + D(x, y + 1)) / 4);
+-                const int d = q((D(x, y) + D(x + 1, y) + D(x, y + 1) + D(x + 1, y + 1)) / 4);
+-                const int idx = ((a * (Q + 1) + b) * (Q + 1) + c) * (Q + 1) + d;
+-                // chaleur (feu, magma) : seulement là où il fait sombre (la nuit dehors, sous terre)
+-                auto W = [&](int ax, int ay) { ax = std::clamp(ax, 0, DX - 1); ay = std::clamp(ay, 0, DY - 1); const size_t kk = size_t(ax) * DY + ay;
+-                    return V.cache[kk] || !on("halos") ? 0.f : V.chaud[kk] * (V.dehors[kk] ? nuitf : st) * 1.6f; };
+-                auto qw = [](float v) { return std::clamp(int(v * 3 + .5f), 0, 3); };
+-                const int wa = qw((W(x - 1, y - 1) + W(x, y - 1) + W(x - 1, y) + W(x, y)) / 4), wb = qw((W(x, y - 1) + W(x + 1, y - 1) + W(x, y) + W(x + 1, y)) / 4);
+-                const int wc = qw((W(x - 1, y) + W(x, y) + W(x - 1, y + 1) + W(x, y + 1)) / 4), wd = qw((W(x, y) + W(x + 1, y) + W(x, y + 1) + W(x + 1, y + 1)) / 4);
+-                const int ton = V.dehors[k] ? std::clamp(int(soir * 3 + .5f), 0, 3) : 0;
+-                int fa = 0, fb = 0, fc = 0, fd = 0;
+-                if (brume > 0 && V.dehors[k] && !V.cache[k] && !V.eau[k]) {   // pas sur l'eau (Flowing Water reste visible)
+-                    auto F = [&](int cx, int cy) {   // coin de case, coordonnées carte ; dérive continue et lente
+-                        // brume fixe : motif lié à la carte, sans dérive (la dérive quantifiée avançait par crans)
+-                        const float n = bruit(float(cx * 3 % (PX * 64)), float(cy * 3 % (PX * 64)), 9);
+-                        return std::clamp(int((brume * (0.65f + n * 1.6f)) * 6 + .5f), 0, 6); };
+-                    fa = F(mx, my); fb = F(mx + 1, my); fc = F(mx, my + 1); fd = F(mx + 1, my + 1);
+-                }
+-                if ((wa + wb + wc + wd > 0 || (ton && idx) || fa + fb + fc + fd > 0) && Q == 6)
+-                    lum = tex_chaude(V.dehors[k], a, b, c, d, wa, wb, wc, wd, ton, fa, fb, fc, fd);
+-                else if (idx) lum = (V.dehors[k] ? t_ombre_n : t_ombre_o)[idx];
+-                else if (V.dehors[k] && ns > 0) lum = t_soir[ns];
+-            }
++        if (V.dehors[k] && !V.cache[k]) {
++            if (flash) lum = t_eclair;
++            else if (n_mouille && !V.eau[k]) lum = t_mouille[n_mouille];
+         }
+         // 3) repères et météo : sous les créatures (A), par priorité
+-        long rep = 0; bool rep_meteo = false;
+-        if (on("lave") && V.lave[k]) rep = t_lave[(f_lave + (x * 7 + y * 3)) % 12];
+-        else if (on("vagues") && V.ecume[k]) { rep = t_ecume[std::min(3, V.ecume[k] / 26)][(f_neige + x * 3 + y * 5) % IMG]; HF[i] = 0; }   // on efface le carré de vague du jeu
+-        else if (on("eboulement") && !danger.empty() && danger.count(cle(mx, my, z))) rep = t_dang;
++        long rep = 0;
++        if (on("eboulement") && !danger.empty() && danger.count(cle(mx, my, z))) rep = t_dang;
+         else if (auto it = eclats.find(k); it != eclats.end()) rep = it->second;
+         else if (on("glace") && V.glace[k]) rep = t_glace[(x * 7 + y * 13) % 4][((now / 700) + x * 3 + y * 5) % 4];
+         else if (pentes_jeu && V.pente[k] >= 0) rep = t_fleche[V.pente[k]];
+         else if (on("sous-sol") && V.sous[k]) rep = V.sous[k] == 1 ? t_aquifere : t_magma;
+         else if (auto im = miasme.find(k); im != miasme.end()) rep = t_miasme[im->second][(f_neige + x * 3 + y * 5) % 8];
+-        else if (on("chute") && V.meteo && V.dehors[k] && !V.cache[k]) {
+-            const int v = int(hash2(mx, 0, 5) * VAR) % VAR;
+-            rep = V.meteo == 1 ? t_pluie[v][f_pluie] : t_flocon[v][f_neige];
+-            rep_meteo = true;
+-        }
+         if (!rep) rep = givre_A;
+         if (nos.count(B[i])) B[i] = 0;
+         if (nos.count(T[i])) T[i] = 0;
+@@ -927,25 +685,20 @@ void rendu_hook::interpose_fn_render(uint32_t a) {
+ 
+ command_result commande(color_ostream &out, std::vector<std::string> &p) {
+     if (p.empty()) {
+-        float nuit, soir; moment(nuit, soir);
+         int cases = 0; for (auto v : V.neige) cases += v > 0;
+         out.print("pgm-visuel: humidite {:.2f} ; ", mouille);
+-        out.print("pgm-visuel: {} ; images {} ; meteo {} (couvert {:.2f}{}) ; nuit {:.2f} soir {:.2f} ; cases enneigees {} ; cases en danger {}\n",
+-                  is_enabled ? "on" : "off", images, V.meteo, V.couvert, V.orage ? ", orage" : "", nuit, soir, cases, danger.size());
++        out.print("pgm-visuel: {} ; images {} ; meteo {}{} ; cases enneigees {} ; cases en danger {}\n",
++                  is_enabled ? "on" : "off", images, V.meteo, V.orage ? ", orage" : "", cases, danger.size());
+         for (auto &[k, v] : R) out.print("  {} : {}\n", k, v ? "on" : "off");
+         return CR_OK;
+     }
+     if (p.size() == 2 && R.count(p[0]) && (p[1] == "on" || p[1] == "off")) R[p[0]] = p[1] == "on";
+     else if (p.size() == 2 && p[0] == "force") force_meteo = p[1] == "pluie" ? 1 : p[1] == "neige" ? 2 : p[1] == "orage" ? 3 : 0;
+-    else if (p.size() == 2 && p[0] == "heure") heure_forcee = p[1] == "auto" ? -1 : std::clamp(std::atoi(p[1].c_str()), 0, 23);
+     else if (p.size() == 2 && p[0] == "sol-test") sol_test = p[1] == "on";
+     else if (p.size() == 2 && p[0] == "force-teinte") { force_teinte = std::clamp(std::atoi(p[1].c_str()), 10, 100); }
+     else if (p.size() == 2 && p[0] == "force-herbe") { force_herbe = std::clamp(std::atoi(p[1].c_str()), 10, 100); }
+     else if (p.size() == 2 && p[0] == "humidite") mouille_force = p[1] == "auto" ? -1 : std::clamp(std::atoi(p[1].c_str()), 0, 100);
+     else if (p.size() == 2 && p[0] == "givre-test") givre_test = std::atoi(p[1].c_str());
+-    else if (p.size() == 5 && p[0] == "source") sources_test.push_back({*window_x + std::atoi(p[1].c_str()), *window_y + std::atoi(p[2].c_str()), *window_z,
+-                                                                       std::atoi(p[3].c_str()) / 10.f, std::atoi(p[4].c_str()) / 100.f});   // rayon en dixièmes, force en %
+-    else if (p.size() == 1 && p[0] == "sources-off") sources_test.clear();
+     else return CR_WRONG_USAGE;
+     V.quand = 0;   // relire la carte tout de suite
+     if (gps) ++gps->force_full_display_count;

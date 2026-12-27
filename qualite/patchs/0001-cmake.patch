@@ -1,0 +1,12 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..39be9ce
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,6 @@
++project(pgm-qualite)
++dfhack_plugin(pgm-qualite pgm-qualite.cpp)
++target_include_directories(pgm-qualite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++if(NOT MSVC)
++  target_compile_options(pgm-qualite PRIVATE -Wno-error)
++endif()

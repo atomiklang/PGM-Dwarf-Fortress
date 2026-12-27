@@ -1,0 +1,7 @@
+dfhack_plugin(worldmap-zoom-render worldmap-zoom-render.cpp)
+if(WIN32)
+  target_compile_definitions(worldmap-zoom-render PRIVATE WORLDMAP_ZOOM_DF_VERSION="v0.53.18 win64 ")
+else()
+  target_compile_definitions(worldmap-zoom-render PRIVATE WORLDMAP_ZOOM_DF_VERSION="v0.53.18 linux64 ")
+  target_compile_options(worldmap-zoom-render PRIVATE -Wno-error)
+endif()

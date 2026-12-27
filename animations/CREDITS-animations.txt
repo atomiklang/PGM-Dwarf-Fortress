@@ -1,0 +1,7 @@
+Animations PGM (plugin pgm-animations)
+
+Dérivé du module « smooth-movement » de DFHack (https://github.com/DFHack/dfhack),
+licence zlib — texte complet dans amont/LICENSE-DFHack.rst, conservé avec le code.
+Démarche, gestes de travail et outils derrière le nain : PGM (Atomiklang), 2026.
+Les images d'outils et d'armes sont celles du jeu (Dwarf Fortress, Bay 12 Games / Kitfox),
+lues dans l'installation du joueur au lancement : aucune image du jeu n'est redistribuée.

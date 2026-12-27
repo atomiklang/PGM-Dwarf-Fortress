@@ -1,0 +1,14 @@
+item_pgm_lanterne
+
+[OBJECT:ITEM]
+
+[ITEM_TOOL:ITEM_TOOL_LANTERNE_PGM]
+	[NAME:standing lantern:standing lanterns]
+	[VALUE:10]
+	[HARD_MAT]
+	[FURNITURE]
+	[TOOL_USE:PLACE_OFFERING]
+	[TILE:144]
+	[SIZE:500]
+	[NO_DEFAULT_JOB]
+	[MATERIAL_SIZE:3]

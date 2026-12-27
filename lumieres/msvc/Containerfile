@@ -1,0 +1,11 @@
+# Chaîne MSVC sous Wine (projet msvc-wine) pour compiler les plugins DFHack Windows.
+# Visual Studio 2022 (MSVC 14.44) : DFHack 53.17 exige MSVC 1930-1944.
+# Licence Microsoft Build Tools acceptée par Atomiklang le 13 déc. 2026.
+FROM docker.io/library/ubuntu:24.04
+RUN dpkg --add-architecture i386 && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      wine64 wine msitools python3 python3-simplejson python3-six ca-certificates git winbind \
+      cmake ninja-build make perl libxml-libxml-perl libxml-libxslt-perl zlib1g-dev && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 https://github.com/mstorsjo/msvc-wine /opt/msvc-wine
+RUN cd /opt/msvc-wine && for i in 1 2 3; do ./vsdownload.py --accept-license --major 17 --msvc-version 14.44 --architecture x64 --dest /opt/msvc && break; sleep 10; done
+RUN cd /opt/msvc-wine && ./install.sh /opt/msvc && rm -rf /opt/msvc/.cache
+ENV PATH=/opt/msvc/bin/x64:$PATH

@@ -1,0 +1,34 @@
+{
+ "jeu": [
+  "libdfhooks_traducfr.so",
+  "traducfr",
+  "pgm-hook/profile.bin",
+  ".pgm-linux-install",
+  ".pgm-animations",
+  ".pgm-fluidity",
+  ".pgm-presets",
+  ".pgm-presets-state",
+  ".pgm-worldmap-auto",
+  ".pgm-worldmap-navigation",
+  ".pgm-english"
+ ],
+ "hack": [
+  "plugins/pgm-motion.plug.so",
+  "plugins/pgm-motion.plug.dll",
+  "lua/pgm-fluidity"
+ ],
+ "config": [
+  "scripts/pgm-fluidity.lua",
+  "scripts/pgm-fluidity-start.lua",
+  "scripts/pgm-visuel-retour.lua",
+  "scripts/pgm-windows-infobulles.lua",
+  "scripts/traduction-switch.lua",
+  "scripts/tradfr-dfhack.lua",
+  "scripts/traducfr-dfhack.lua",
+  "scripts/traducfr-fps.lua",
+  "init/onMapLoad.pgm-fluidity.init",
+  "init/onMapLoad.pgm-multihaul.init",
+  "init/dfhack.pgm-worldmap-auto.init",
+  "pgm-fluidity-test.json"
+ ]
+}

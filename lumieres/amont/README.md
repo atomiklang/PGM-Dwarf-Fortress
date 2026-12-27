@@ -1,0 +1,60 @@
+# Open Source Dwarf Fortress Dynamic Lighting
+
+> **Disclaimer:** this project was made entirely by AI. Claude planned, built,
+> tested and documented it, with help from Codex and Gemini workers. No human
+> wrote or reviewed any code; a human only asked for features. Use it at your
+> own risk.
+
+Dynamic lighting for Dwarf Fortress, as a DFHack plugin (53.17-r1). MIT licence.
+
+- Torchlight and magma glow with soft shadows, bounce light and light across z-levels
+- Buildable wall torches, stand torches and a ceiling chandelier
+- Day/night cycle with seasons and sun shadows
+- Rain, snow, fog, cloud shadows, fireflies and animated water
+- Bioluminescent caverns: each fungus tree its own colour, breathing slowly, with drifting spores
+
+**Too dark?** In the DFHack console, `dflight ambient 50` brightens underground
+and indoor areas (default 25), and `dflight night 60` brightens nights outdoors
+(default 38). Both take 0 to 100.
+
+[Install, commands and technical details](docs/DETAILS.md)
+
+## Video
+
+A 2-minute tour of the effects. Click to watch.
+
+[![Watch the tour](docs/screenshots/tour-thumb.jpg)](https://www.youtube.com/watch?v=lt-tEmmxIrY)
+
+## Screenshots
+
+Some scenes were set up by script to show an effect.
+
+**Underground:** torches, chandelier and magma, with doors and pillars blocking light.
+![Underground fort lit by torches](docs/screenshots/underground.jpg)
+
+**Mushroom grove:** each fungus tree has its own colour, mixing with its neighbours' and with magma.
+![Glowing mushroom grove](docs/screenshots/mushroom-grove.jpg)
+
+**Cavern:** a magma lake beside dark water.
+![Magma lake in a cavern](docs/screenshots/cavern.jpg)
+
+**Day and night:** the same spot at noon, dusk, night and dawn.
+![Noon, dusk, night and dawn](docs/screenshots/day-night.jpg)
+
+**Night on the surface:** moonlight, with warm pools around the torches.
+![Torches at night](docs/screenshots/night-torches.jpg)
+
+**Tree shadows** under a clear sky.
+![Tree shadows](docs/screenshots/tree-shadows.jpg)
+
+**Rain** with splashes.
+![Rain](docs/screenshots/rain.jpg)
+
+**Snow.**
+![Snow](docs/screenshots/snow.jpg)
+
+**Fog.**
+![Fog](docs/screenshots/fog.jpg)
+
+**Fireflies** on warm, clear nights.
+![Fireflies](docs/screenshots/fireflies.jpg)

@@ -1,0 +1,337 @@
+diff --git a/outil.h b/outil.h
+new file mode 100644
+index 0000000..748d0ed
+--- /dev/null
++++ b/outil.h
+@@ -0,0 +1,45 @@
++// PGM — outil tenu derrière le nain (pioche, hache, marteau…). Calcul pur, sans DFHack, testé par test_outil.cpp.
++// L'image de l'outil est celle du jeu ; elle pivote autour de la main droite, cachée par le corps du nain.
++// Poses validées par Atomiklang le 13/12 (maquette Animations/Pioche - dessin Claude/derriere.py).
++#pragma once
++#include <array>
++#include <cmath>
++
++namespace pgm_motion {
++struct pose_outil { float angle_deg; float leve_px; bool eclat; };
++struct cle_outil { float phase, angle, leve; };
++// repos, armement (main levée), frappe, impact, retour
++inline constexpr std::array<cle_outil, 6> cles_pioche{{
++    {0.f, 30.f, 0.f}, {.2f, 55.f, -7.f}, {.45f, 20.f, -2.f}, {.6f, -10.f, 0.f}, {.8f, 10.f, 0.f}, {1.f, 30.f, 0.f}}};
++// prise dans la case 32×32 de l'outil, image retournée (tête vers l'avant du nain)
++inline constexpr float prise_u = 22.f, prise_v = 22.f;
++// main droite, relative au centre de la case du nain (nain tourné vers l'ouest)
++inline constexpr float main_x = 3.f, main_y = 4.f;
++
++inline pose_outil pose_pioche(float phase, float ampleur = 0.f) {
++    if (!std::isfinite(phase)) return {cles_pioche[0].angle, 0.f, false};
++    phase -= std::floor(phase);
++    for (std::size_t i = 1; i < cles_pioche.size(); ++i) {
++        const auto &b = cles_pioche[i];
++        if (phase > b.phase) continue;
++        const auto &a = cles_pioche[i - 1];
++        float t = (phase - a.phase) / (b.phase - a.phase);
++        t = t * t * (3 - 2 * t);
++        float ang = a.angle + (b.angle - a.angle) * t;
++        if (ang > 25.f) ang += ampleur * (ang - 25.f) / 30.f;   // arc plus large (hache)
++        return {ang, a.leve + (b.leve - a.leve) * t, phase >= .55f && phase <= .68f};
++    }
++    return {cles_pioche[0].angle, 0.f, false};
++}
++// Pixel source (u,v) dans la case d'origine de l'outil pour le pixel écran (dx,dy) relatif à la main.
++// Retourne false hors de la case : rien à dessiner.
++inline bool pixel_outil(float dx, float dy, float angle_deg, bool miroir, int &u, int &v) {
++    if (miroir) dx = -dx;
++    const float a = angle_deg * 0.0174532925f, c = std::cos(a), s = std::sin(a);
++    const int su = int(std::lround(c * dx + s * dy + prise_u));
++    const int sv = int(std::lround(-s * dx + c * dy + prise_v));
++    if (su < 0 || su >= 32 || sv < 0 || sv >= 32) return false;
++    u = 31 - su; v = sv;   // l'image du jeu regarde à droite : on la retourne
++    return true;
++}
++} // namespace pgm_motion
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index ae98a55..4309cc4 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -43,6 +43,7 @@
+ 
+ #include "visual_animation.h"
+ #include "gait.h"
++#include "outil.h"
+ 
+ using namespace DFHack;
+ 
+@@ -60,6 +61,37 @@ using tile_coverage = std::set<df::coord2d>;
+ 
+ // Renderer state. A separate simulation-thread snapshot reads supported jobs
+ // without changing units, jobs, equipment, or world state.
++decltype(&SDL_RenderGeometry) render_geometry = nullptr;
++decltype(&SDL_ConvertSurfaceFormat) convert_surface_format = nullptr;
++
++constexpr int pick_width=32, pick_height=32;
++std::array<SDL_Color,pick_width*pick_height> native_pick{};
++bool native_pick_loaded=false;
++
++void load_pick_pixels() {
++    using namespace DFHack::DFSDL;
++    native_pick_loaded=false;
++    native_pick.fill({});
++    // Vanilla ITEM_WEAPON_PICK : item_weapons.png, colonne 0, rangée 7.
++    auto *source = DFIMG_Load("data/vanilla/vanilla_items_graphics/graphics/images/item_weapons.png");
++    if (!source) return;
++    auto *rgba = convert_surface_format(source, SDL_PIXELFORMAT_RGBA32, 0);
++    DFSDL_FreeSurface(source);
++    if (!rgba) return;
++    constexpr int row = 7*32;
++    if (rgba->w >= 32 && rgba->h >= row+32) {
++        for (int y=0;y<32;++y) {
++            const auto *pixels = static_cast<const uint8_t *>(rgba->pixels)+(row+y)*rgba->pitch;
++            for (int x=0;x<32;++x) {
++                const auto *c = pixels+4*x;
++                native_pick[y*pick_width+x]={c[0],c[1],c[2],c[3]};
++                native_pick_loaded |= c[3]>128;
++            }
++        }
++    }
++    DFSDL_FreeSurface(rgba);
++}
++
+ decltype(&SDL_RenderCopyF) render_copy_f = nullptr;
+ decltype(&SDL_RenderCopyExF) render_copy_ex_f = nullptr;
+ decltype(&SDL_RenderFillRect) render_fill_rect = nullptr;
+@@ -97,6 +129,8 @@ std::atomic<bool> work_enabled{true};
+ std::mutex work_mutex;
+ using work_key=std::tuple<int,int,int>;
+ std::map<work_key,pgm_motion::pose> work_poses;
++std::map<work_key,float> pick_poses;
++std::atomic<bool> pick_mode{false};
+ 
+ 
+ // DF's native renderer draws 32-pixel tiles at viewport zoom 128.
+@@ -270,6 +304,7 @@ struct render_proxy {
+     tile_coverage coverage;
+     visual_movement_id movement_id = no_visual_movement;
+     pgm_motion::pose work_pose{0,0};
++    float pick = -1.f;
+ };
+ 
+ struct render_coverage {
+@@ -490,6 +525,47 @@ void draw_proxy(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+                                destination, proxy.mirrored);
+ }
+ 
++void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
++    if (proxy.pick < 0.f || !native_pick_loaded) return;
++    const auto pose = pgm_motion::pose_pioche(proxy.pick);
++    const int zoom = renderer->viewport_zoom_factor;
++    const float scale = tile_size(zoom)/32.f;
++    const float px = tile_pixel(proxy.target.x,renderer->origin_x,zoom);
++    const float py = tile_pixel(proxy.target.y,renderer->origin_y,zoom);
++    const float sens = proxy.mirrored ? -1.f : 1.f;
++    // main droite, cachée derrière le corps ; levée à l'armement ; suit la levée du corps
++    const float gx = px + (16.f + sens*pgm_motion::main_x)*scale;
++    const float gy = py + (16.f + pgm_motion::main_y + pose.leve_px - float(proxy.work_pose.lift_tiles)*32.f)*scale;
++    std::vector<SDL_Vertex> vertices;
++    vertices.reserve(1200);
++    auto quad = [&](float x, float y, float w, float h, SDL_Color c) {
++        const SDL_Vertex a{{x,y},c,{}}, b{{x+w,y},c,{}}, cc{{x,y+h},c,{}}, d{{x+w,y+h},c,{}};
++        vertices.insert(vertices.end(),{a,b,cc,cc,b,d});
++    };
++    // échantillonnage inverse au plus proche, en pixels du jeu (32 par case) : rendu net à tout zoom
++    for (int y=-24;y<=24;++y) {
++        int run=-24; SDL_Color color{};
++        for (int x=-24;x<=25;++x) {
++            SDL_Color next{};
++            int u,v;
++            if (x<25 && pgm_motion::pixel_outil(float(x),float(y),pose.angle_deg,proxy.mirrored,u,v))
++                next=native_pick[v*pick_width+u];
++            if (next.a<=128) next={};
++            if (next.r==color.r && next.g==color.g && next.b==color.b && next.a==color.a) continue;
++            if (color.a) quad(gx+run*scale,gy+y*scale,(x-run)*scale,scale,color);
++            run=x; color=next;
++        }
++    }
++    if (pose.eclat) {
++        const float ex = gx - sens*20.f*scale, ey = gy - 2.f*scale;
++        quad(ex,ey,scale,scale,{255,236,150,255});
++        quad(ex-sens*2.f*scale,ey+2.f*scale,scale,scale,{255,190,80,255});
++    }
++    if (!vertices.empty())
++        render_geometry(static_cast<SDL_Renderer *>(renderer->sdl_renderer),nullptr,
++                        vertices.data(),int(vertices.size()),nullptr,0);
++}
++
+ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+                                             df::graphic_viewportst *vp, bool movement_enabled) {
+     std::vector<render_proxy> proxies;
+@@ -649,8 +725,9 @@ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+     }
+ 
+     std::map<work_key,pgm_motion::pose> frame_work;
++    std::map<work_key,float> frame_picks;
+     if (work_enabled && vp==gps->main_viewport) {
+-        std::lock_guard<std::mutex> lock(work_mutex);frame_work=work_poses;
++        std::lock_guard<std::mutex> lock(work_mutex);frame_work=work_poses;frame_picks=pick_poses;
+     }
+     // A creature that has stopped still needs its mirrored sprite painted each
+     // frame. Otherwise the engine repaints it natively and the two orientations
+@@ -663,7 +740,8 @@ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+                 const bool mirrored=flip_enabled && animation_manager.get_facing(vp,anchor)!=native_sprite_facing;
+                 const auto work=frame_work.find({*window_x+anchor_x,*window_y+anchor_y,*window_z});
+                 const pgm_motion::pose body=work==frame_work.end() ? pgm_motion::pose{0,0} : work->second;
+-                const bool working=body.lean_degrees!=0 || body.lift_tiles!=0;
++                const auto pick=frame_picks.find({*window_x+anchor_x,*window_y+anchor_y,*window_z});
++                const bool working=body.lean_degrees!=0 || body.lift_tiles!=0 || pick!=frame_picks.end();
+                 if (!mirrored && !working) continue;
+                 for (const auto visual_layer : visual_layer_draw_order) {
+                     const visual_render_group group = get_visual_render_group(visual_layer);
+@@ -724,6 +802,8 @@ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+                         }
+                         if(blocked) continue;
+                         proxy.work_pose=body;
++                        if (visual_layer==viewport_visual_layer::center && pick!=frame_picks.end())
++                            proxy.pick=pick->second;
+                     }
+                     proxy.texture = cached_texture(renderer, texpos);
+                     if (proxy.texture == nullptr)
+@@ -788,6 +868,9 @@ void draw_interpolation_stages(df::renderer_2d_base *renderer, df::graphic_viewp
+                                const render_coverage &coverage) {
+     for (size_t index = 0; index < coverage.groups.size(); ++index) {
+         const auto group = static_cast<visual_render_group>(index);
++        if (group == visual_render_group::main)
++            for (const render_proxy &proxy : proxies)
++                draw_pick(renderer, proxy);   // outil derrière le nain
+         for (const render_proxy &proxy : proxies)
+             if (get_visual_render_group(proxy.layer) == group)
+                 draw_proxy(renderer, proxy);
+@@ -853,7 +936,12 @@ void render_interpolated_world(df::renderer_2d_base *renderer) {
+     const bool animation_redraw =
+         zlevel_enabled ? animation_manager.requires_full_redraw()
+                        : animation_manager.has_active_movement(vp) || !previous_coverage.empty();
+-    if (!animation_redraw && (!flip_enabled || !has_mirrored_viewport_facing(viewports)))
++    const bool work_redraw = [&] {
++        std::lock_guard<std::mutex> lock(work_mutex);
++        return !work_poses.empty();
++    }();
++    if (!animation_redraw && !work_redraw &&
++        (!flip_enabled || !has_mirrored_viewport_facing(viewports)))
+         return;
+ 
+     std::vector<viewport_render> viewport_renders = collect_viewport_renders(renderer, viewports);
+@@ -900,6 +988,8 @@ void renderer_hook::interpose_fn_update_all() {
+ }
+ 
+ void clear_sdl_bindings() {
++    render_geometry = nullptr;
++    convert_surface_format = nullptr;
+     render_copy_f = nullptr;
+     render_copy_ex_f = nullptr;
+     render_fill_rect = nullptr;
+@@ -917,6 +1007,9 @@ bool load_sdl(color_ostream &out) {
+         clear_sdl_bindings();                                                                      \
+         return false;                                                                              \
+     }
++    bind(SDL_RenderGeometry, render_geometry);
++    bind(SDL_ConvertSurfaceFormat, convert_surface_format);
++    load_pick_pixels();
+     bind(SDL_RenderCopyF, render_copy_f);
+     bind(SDL_RenderCopyExF, render_copy_ex_f);
+     bind(SDL_RenderFillRect, render_fill_rect);
+@@ -938,7 +1031,7 @@ void reset_state() {
+     flip_enabled = false;
+     zlevel_enabled = false;
+     work_enabled=true;
+-    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();}
++    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses.clear();}
+ }
+ 
+ command_result status_command(color_ostream &out, std::vector<std::string> &parameters) {
+@@ -950,10 +1043,16 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+          out.print("body-only work experiment: {}; {} snapshot actor(s)\n",work_enabled ? "on" : "off",work_poses.size());}
+         return CR_OK;
+     }
++    if (parameters[0] == "pick") {
++        if (parameters.size()!=2 || (parameters[1]!="on" && parameters[1]!="off")) return CR_WRONG_USAGE;
++        pick_mode = parameters[1]=="on";
++        {std::lock_guard<std::mutex> lock(work_mutex);pick_poses.clear();}
++        return CR_OK;
++    }
+     if (parameters[0] == "work") {
+         if(parameters.size()!=2 || (parameters[1]!="on" && parameters[1]!="off"))return CR_WRONG_USAGE;
+         work_enabled=parameters[1]=="on";
+-        {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();}
++        {std::lock_guard<std::mutex> lock(work_mutex);work_poses.clear();pick_poses.clear();}
+         if(gps)++gps->force_full_display_count;
+         out.print("pgm-animations: body-only work experiment {}\n",work_enabled ? "on" : "off");
+         return CR_OK;
+@@ -1043,6 +1142,8 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+ // Capture supported active jobs on the simulation thread, never from the renderer.
+ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+     std::map<work_key,pgm_motion::pose> next;
++    std::map<work_key,float> next_picks;
++    const bool pick_on=pick_mode.load();
+     auto *w=df::global::world;auto *p=df::global::plotinfo;
+     if(is_enabled && work_enabled && w && p && !(df::global::pause_state && *df::global::pause_state)) {
+         const int fc=int(w->frame_counter);
+@@ -1064,7 +1165,22 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                std::abs(int(u->pos.z)-int(j->pos.z))<=1) {
+                 const int dir = j->pos.x < u->pos.x ? -1 : 1;
+                 switch(j->job_type) {
+-                    case df::job_type::Dig:case df::job_type::DigChannel:
++                    case df::job_type::Dig:
++                        // Native mining keeps its path goal at the working tile
++                        // and does not reliably set the generic working flag.
++                        if (u->pos.z == j->pos.z &&
++                            (j->flags.bits.working ||
++                             (u->path.goal == df::unit_path_goal::Dig &&
++                              u->path.dest == u->pos && u->path.path.x.empty()))) {
++                            const float phase = float((fc + u->id * 7) % 45) / 45.f;
++                            if (pick_on) next_picks[key]=phase;
++                            // corps penché d'un pixel vers la paroi à la frappe (maquette validée)
++                            const auto p = pgm_motion::pose_pioche(phase);
++                            next[key] = {p.angle_deg < 25.f ? dir * 3.0 : 0.0, 0};
++                            continue;
++                        }
++                        break;
++                    case df::job_type::DigChannel:
+                     case df::job_type::CarveUpwardStaircase:case df::job_type::CarveDownwardStaircase:
+                     case df::job_type::CarveUpDownStaircase:case df::job_type::FellTree:
+                     case df::job_type::ConstructBuilding:case df::job_type::DestroyBuilding:{
+@@ -1087,7 +1203,7 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+             if(!j){ next[key]=pgm_motion::idle(double((fc+u->id*13)%160)/160); }
+         }
+     }
+-    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.swap(next);}
++    {std::lock_guard<std::mutex> lock(work_mutex);work_poses.swap(next);pick_poses.swap(next_picks);}
+     return CR_OK;
+ }
+ 
+diff --git a/test_outil.cpp b/test_outil.cpp
+new file mode 100644
+index 0000000..e1ce6bc
+--- /dev/null
++++ b/test_outil.cpp
+@@ -0,0 +1,23 @@
++#include "outil.h"
++#include <cassert>
++#include <cmath>
++#include <limits>
++using namespace pgm_motion;
++static bool proche(float a, float b) { return std::fabs(a - b) <= 1.f; }
++int main() {
++    assert(proche(pose_pioche(0).angle_deg, 30));
++    assert(proche(pose_pioche(.2f).angle_deg, 55) && proche(pose_pioche(.2f).leve_px, -7));
++    assert(proche(pose_pioche(.45f).angle_deg, 20));
++    assert(proche(pose_pioche(.6f).angle_deg, -10) && pose_pioche(.6f).eclat);
++    assert(proche(pose_pioche(.8f).angle_deg, 10));
++    for (float p : {0.f, .2f, .45f, .8f}) assert(!pose_pioche(p).eclat);
++    assert(proche(pose_pioche(1.2f).angle_deg, pose_pioche(.2f).angle_deg));
++    assert(proche(pose_pioche(std::numeric_limits<float>::quiet_NaN()).angle_deg, 30));
++    assert(pose_pioche(.2f, 15.f).angle_deg > pose_pioche(.2f).angle_deg + 10);   // hache : arc plus large
++    int u = -1, v = -1;
++    assert(pixel_outil(0, 0, 0, false, u, v) && u == 31 - 22 && v == 22);      // la main tient la prise
++    assert(!pixel_outil(100, 0, 0, false, u, v));                               // hors de l'outil
++    int u2, v2; pixel_outil(3, -2, 30, false, u, v); pixel_outil(-3, -2, 30, true, u2, v2);
++    assert(u == u2 && v == v2);                                                 // symétrie miroir
++    return 0;
++}

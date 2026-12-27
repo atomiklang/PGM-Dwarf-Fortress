@@ -1,0 +1,8 @@
+tile_page_pgm_lune_earthen
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_LUNE_EARTHEN]
+    [FILE:images/pgm_lune_earthen.png]
+    [TILE_DIM:32:32]
+    [PAGE_DIM_PIXELS:256:32]

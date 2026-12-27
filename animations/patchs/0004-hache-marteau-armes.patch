@@ -1,0 +1,196 @@
+diff --git a/outil.h b/outil.h
+index 748d0ed..b102dc7 100644
+--- a/outil.h
++++ b/outil.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ #include <array>
+ #include <cmath>
++#include <string>
+ 
+ namespace pgm_motion {
+ struct pose_outil { float angle_deg; float leve_px; bool eclat; };
+@@ -42,4 +43,19 @@ inline bool pixel_outil(float dx, float dy, float angle_deg, bool miroir, int &u
+     u = 31 - su; v = sv;   // l'image du jeu regarde à droite : on la retourne
+     return true;
+ }
++// Rangées de item_weapons.png (colonne 0) des armes et outils vanilla ; -1 = pas de geste dessiné.
++inline constexpr int OUTIL_HACHE = 1, OUTIL_MARTEAU = 2, OUTIL_PIOCHE = 7, RANGEES_ARMES = 22;
++inline constexpr float AMPLEUR_HACHE = 15.f, AMPLEUR_ARME = 8.f;
++inline int rangee_outil(std::string id) {
++    const std::string pre = "ITEM_WEAPON_", suf = "_TRAINING";
++    if (id.rfind(pre, 0) != 0) return -1;
++    id = id.substr(pre.size());
++    if (id.size() > suf.size() && id.compare(id.size() - suf.size(), suf.size(), suf) == 0) id.resize(id.size() - suf.size());
++    static const std::pair<const char *, int> table[] = {
++        {"WHIP",0},{"AXE_BATTLE",1},{"AXE",1},{"HAMMER_WAR",2},{"HAMMER",2},{"SWORD_SHORT",3},{"SPEAR",4},{"MACE",5},
++        {"PICK",7},{"PIKE",10},{"HALBERD",11},{"SWORD_2H",12},{"SWORD_LONG",13},{"MAUL",14},{"AXE_GREAT",15},
++        {"DAGGER_LARGE",16},{"SCOURGE",17},{"FLAIL",18},{"MORNINGSTAR",19},{"SCIMITAR",20},{"PICK_GREAT",21}};
++    for (const auto &[nom, r] : table) if (id == nom) return r;
++    return -1;   // armes à distance (arc, arbalète, sarbacane) et armes de mods
++}
+ } // namespace pgm_motion
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index 4309cc4..f0ecae2 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -38,6 +38,10 @@
+ #include "df/job_type.h"
+ #include "df/activity_entry.h"
+ #include "df/unit_action.h"
++#include "df/unit_inventory_item.h"
++#include "df/inv_item_role_type.h"
++#include "df/item_weaponst.h"
++#include "df/itemdef_weaponst.h"
+ #include "df/plotinfost.h"
+ #include "df/viewport_spatter_flag.h"
+ 
+@@ -65,30 +69,29 @@ decltype(&SDL_RenderGeometry) render_geometry = nullptr;
+ decltype(&SDL_ConvertSurfaceFormat) convert_surface_format = nullptr;
+ 
+ constexpr int pick_width=32, pick_height=32;
+-std::array<SDL_Color,pick_width*pick_height> native_pick{};
+-bool native_pick_loaded=false;
++std::array<std::array<SDL_Color,pick_width*pick_height>,pgm_motion::RANGEES_ARMES> native_tools{};
++std::array<bool,pgm_motion::RANGEES_ARMES> native_tool_loaded{};
++struct tool_anim { float phase=-1.f; int row=-1; float ampleur=0.f; };
+ 
+ void load_pick_pixels() {
+     using namespace DFHack::DFSDL;
+-    native_pick_loaded=false;
+-    native_pick.fill({});
+-    // Vanilla ITEM_WEAPON_PICK : item_weapons.png, colonne 0, rangée 7.
++    native_tool_loaded.fill(false);
++    for (auto &t : native_tools) t.fill({});
++    // Armes vanilla : item_weapons.png, colonne 0, une rangée par arme.
+     auto *source = DFIMG_Load("data/vanilla/vanilla_items_graphics/graphics/images/item_weapons.png");
+     if (!source) return;
+     auto *rgba = convert_surface_format(source, SDL_PIXELFORMAT_RGBA32, 0);
+     DFSDL_FreeSurface(source);
+     if (!rgba) return;
+-    constexpr int row = 7*32;
+-    if (rgba->w >= 32 && rgba->h >= row+32) {
++    for (int r=0; r<pgm_motion::RANGEES_ARMES && rgba->w>=32 && rgba->h>=(r+1)*32; ++r)
+         for (int y=0;y<32;++y) {
+-            const auto *pixels = static_cast<const uint8_t *>(rgba->pixels)+(row+y)*rgba->pitch;
++            const auto *pixels = static_cast<const uint8_t *>(rgba->pixels)+(r*32+y)*rgba->pitch;
+             for (int x=0;x<32;++x) {
+                 const auto *c = pixels+4*x;
+-                native_pick[y*pick_width+x]={c[0],c[1],c[2],c[3]};
+-                native_pick_loaded |= c[3]>128;
++                native_tools[r][y*pick_width+x]={c[0],c[1],c[2],c[3]};
++                native_tool_loaded[r] = native_tool_loaded[r] || c[3]>128;
+             }
+         }
+-    }
+     DFSDL_FreeSurface(rgba);
+ }
+ 
+@@ -129,7 +132,7 @@ std::atomic<bool> work_enabled{true};
+ std::mutex work_mutex;
+ using work_key=std::tuple<int,int,int>;
+ std::map<work_key,pgm_motion::pose> work_poses;
+-std::map<work_key,float> pick_poses;
++std::map<work_key,tool_anim> pick_poses;
+ std::atomic<bool> pick_mode{false};
+ 
+ 
+@@ -304,7 +307,7 @@ struct render_proxy {
+     tile_coverage coverage;
+     visual_movement_id movement_id = no_visual_movement;
+     pgm_motion::pose work_pose{0,0};
+-    float pick = -1.f;
++    tool_anim pick{};
+ };
+ 
+ struct render_coverage {
+@@ -526,8 +529,10 @@ void draw_proxy(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+ }
+ 
+ void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+-    if (proxy.pick < 0.f || !native_pick_loaded) return;
+-    const auto pose = pgm_motion::pose_pioche(proxy.pick);
++    const auto &t = proxy.pick;
++    if (t.phase < 0.f || t.row < 0 || t.row >= pgm_motion::RANGEES_ARMES || !native_tool_loaded[t.row]) return;
++    const auto &native_pick = native_tools[t.row];
++    const auto pose = pgm_motion::pose_pioche(t.phase, t.ampleur);
+     const int zoom = renderer->viewport_zoom_factor;
+     const float scale = tile_size(zoom)/32.f;
+     const float px = tile_pixel(proxy.target.x,renderer->origin_x,zoom);
+@@ -725,7 +730,7 @@ std::vector<render_proxy> collect_proxies(df::renderer_2d_base *renderer,
+     }
+ 
+     std::map<work_key,pgm_motion::pose> frame_work;
+-    std::map<work_key,float> frame_picks;
++    std::map<work_key,tool_anim> frame_picks;
+     if (work_enabled && vp==gps->main_viewport) {
+         std::lock_guard<std::mutex> lock(work_mutex);frame_work=work_poses;frame_picks=pick_poses;
+     }
+@@ -1142,7 +1147,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
+ // Capture supported active jobs on the simulation thread, never from the renderer.
+ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+     std::map<work_key,pgm_motion::pose> next;
+-    std::map<work_key,float> next_picks;
++    std::map<work_key,tool_anim> next_picks;
+     const bool pick_on=pick_mode.load();
+     auto *w=df::global::world;auto *p=df::global::plotinfo;
+     if(is_enabled && work_enabled && w && p && !(df::global::pause_state && *df::global::pause_state)) {
+@@ -1156,7 +1161,16 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                 attaque=true;
+                 if(auto *t=df::unit::find(a->data.attack.target_unit_id)) dir_att = t->pos.x < u->pos.x ? -1 : 1;
+                 break; }
+-            if(attaque){ next[key]=pgm_motion::attacking(double((fc+u->id*5)%18)/18,dir_att); continue; }
++            if(attaque){
++                const double ph=double((fc+u->id*5)%18)/18;
++                next[key]=pgm_motion::attacking(ph,dir_att);
++                if (pick_on) for (auto *inv : u->inventory)
++                    if (inv && inv->mode==df::inv_item_role_type::Weapon) {
++                        if (auto *wi = virtual_cast<df::item_weaponst>(inv->item))
++                            if (wi->subtype) { const int r=pgm_motion::rangee_outil(wi->subtype->id);
++                                if (r>=0) next_picks[key]={float(ph),r,pgm_motion::AMPLEUR_ARME};
++                                break; } }
++                continue; }
+             if(u->race!=p->race_id)continue;
+             const bool immobile = !u->path.dest.isValid() || u->path.dest==u->pos;
+             auto *j=u->job.current_job;
+@@ -1173,7 +1187,7 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                              (u->path.goal == df::unit_path_goal::Dig &&
+                               u->path.dest == u->pos && u->path.path.x.empty()))) {
+                             const float phase = float((fc + u->id * 7) % 45) / 45.f;
+-                            if (pick_on) next_picks[key]=phase;
++                            if (pick_on) next_picks[key]={phase,pgm_motion::OUTIL_PIOCHE,0.f};
+                             // corps penché d'un pixel vers la paroi à la frappe (maquette validée)
+                             const auto p = pgm_motion::pose_pioche(phase);
+                             next[key] = {p.angle_deg < 25.f ? dir * 3.0 : 0.0, 0};
+@@ -1186,6 +1200,13 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                     case df::job_type::ConstructBuilding:case df::job_type::DestroyBuilding:{
+                         const int period = j->job_type==df::job_type::FellTree ? 50 :
+                             (j->job_type==df::job_type::ConstructBuilding || j->job_type==df::job_type::DestroyBuilding) ? 40 : 60;
++                        const float ph=float((fc+u->id*7)%period)/period;
++                        if (pick_on && j->job_type==df::job_type::FellTree) next_picks[key]={ph,pgm_motion::OUTIL_HACHE,pgm_motion::AMPLEUR_HACHE};
++                        if (pick_on && (j->job_type==df::job_type::ConstructBuilding || j->job_type==df::job_type::DestroyBuilding))
++                            next_picks[key]={ph,pgm_motion::OUTIL_MARTEAU,0.f};   // marteau purement visuel
++                        if (pick_on && (j->job_type==df::job_type::DigChannel || j->job_type==df::job_type::CarveUpwardStaircase ||
++                            j->job_type==df::job_type::CarveDownwardStaircase || j->job_type==df::job_type::CarveUpDownStaircase))
++                            next_picks[key]={ph,pgm_motion::OUTIL_PIOCHE,0.f};
+                         next[key]=pgm_motion::working(double((fc+u->id*7)%period)/period,false,dir); continue; }
+                     default:
+                         if(j->flags.bits.working){ next[key]=pgm_motion::crafting(double((fc+u->id*7)%70)/70,dir); continue; }
+diff --git a/test_outil.cpp b/test_outil.cpp
+index e1ce6bc..6c43ccc 100644
+--- a/test_outil.cpp
++++ b/test_outil.cpp
+@@ -19,5 +19,13 @@ int main() {
+     assert(!pixel_outil(100, 0, 0, false, u, v));                               // hors de l'outil
+     int u2, v2; pixel_outil(3, -2, 30, false, u, v); pixel_outil(-3, -2, 30, true, u2, v2);
+     assert(u == u2 && v == v2);                                                 // symétrie miroir
++    // tâche 5 : quel outil pour quel geste
++    assert(rangee_outil("ITEM_WEAPON_PICK") == 7 && rangee_outil("ITEM_WEAPON_AXE_BATTLE") == 1);
++    assert(rangee_outil("ITEM_WEAPON_SWORD_SHORT_TRAINING") == 3);   // armes d'entraînement : même dessin
++    assert(rangee_outil("ITEM_WEAPON_PICK_GREAT") == 21);
++    assert(rangee_outil("ITEM_WEAPON_CROSSBOW") == -1 && rangee_outil("ITEM_WEAPON_BOW") == -1);  // armes à distance : pas de geste
++    assert(rangee_outil("ITEM_WEAPON_FFF_INCONNUE") == -1 && rangee_outil("") == -1);       // arme de mod : rien
++    assert(OUTIL_HACHE == 1 && OUTIL_MARTEAU == 2 && OUTIL_PIOCHE == 7);
++    assert(AMPLEUR_HACHE >= 15.f && AMPLEUR_ARME > 0.f);
+     return 0;
+ }

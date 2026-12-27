@@ -1,0 +1,38 @@
+tile_page_pgm_ameliorations
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_DESIGNATIONS]
+	[FILE:images/pgm_designations.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:32:64]
+
+[TILE_PAGE:PGM_INDICATEURS]
+	[FILE:images/pgm_indicateurs.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:64:32]
+
+[TILE_PAGE:PGM_MOUSSE]
+	[FILE:images/pgm_mousse.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:640:32]
+
+[TILE_PAGE:PGM_GRAVURES]
+	[FILE:images/pgm_gravures.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM:4:5]
+
+[TILE_PAGE:PGM_METIERS]
+	[FILE:images/pgm_metiers.png]
+	[TILE_DIM:8:12]
+	[PAGE_DIM_PIXELS:288:36]
+
+[TILE_PAGE:PGM_VIDE]
+	[FILE:images/pgm_vide.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:32:32]
+
+[TILE_PAGE:PGM_PUITS]
+	[FILE:images/pgm_puits.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:224:64]

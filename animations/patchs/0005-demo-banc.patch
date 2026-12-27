@@ -1,0 +1,45 @@
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index f0ecae2..3fd7a59 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -134,6 +134,9 @@ using work_key=std::tuple<int,int,int>;
+ std::map<work_key,pgm_motion::pose> work_poses;
+ std::map<work_key,tool_anim> pick_poses;
+ std::atomic<bool> pick_mode{false};
++// banc / images de présentation : fait faire un geste d'outil à tous les nains immobiles (-1 = arrêt)
++std::atomic<int> demo_row{-1};
++std::atomic<float> demo_ampleur{0.f};
+ 
+ 
+ // DF's native renderer draws 32-pixel tiles at viewport zoom 128.
+@@ -1048,6 +1051,17 @@ command_result status_command(color_ostream &out, std::vector<std::string> &para
+          out.print("body-only work experiment: {}; {} snapshot actor(s)\n",work_enabled ? "on" : "off",work_poses.size());}
+         return CR_OK;
+     }
++    if (parameters[0] == "demo") {
++        if (parameters.size()<2) return CR_WRONG_USAGE;
++        const auto &v = parameters[1];
++        if (v=="off") demo_row=-1;
++        else if (v=="hache") { demo_row=pgm_motion::OUTIL_HACHE; demo_ampleur=pgm_motion::AMPLEUR_HACHE; }
++        else if (v=="marteau") { demo_row=pgm_motion::OUTIL_MARTEAU; demo_ampleur=0.f; }
++        else if (v=="pioche") { demo_row=pgm_motion::OUTIL_PIOCHE; demo_ampleur=0.f; }
++        else { const int r=pgm_motion::rangee_outil("ITEM_WEAPON_"+v); if (r<0) return CR_WRONG_USAGE;
++               demo_row=r; demo_ampleur=pgm_motion::AMPLEUR_ARME; }
++        return CR_OK;
++    }
+     if (parameters[0] == "pick") {
+         if (parameters.size()!=2 || (parameters[1]!="on" && parameters[1]!="off")) return CR_WRONG_USAGE;
+         pick_mode = parameters[1]=="on";
+@@ -1173,6 +1187,12 @@ DFhackCExport command_result plugin_onupdate(color_ostream &) {
+                 continue; }
+             if(u->race!=p->race_id)continue;
+             const bool immobile = !u->path.dest.isValid() || u->path.dest==u->pos;
++            if (demo_row.load()>=0 && immobile) {
++                const float ph=float((fc+u->id*7)%45)/45.f;
++                next_picks[key]={ph,demo_row.load(),demo_ampleur.load()};
++                next[key]={pgm_motion::pose_pioche(ph).angle_deg < 25.f ? -3.0 : 0.0, 0};
++                continue;
++            }
+             auto *j=u->job.current_job;
+             if(j && !j->flags.bits.suspend && !j->flags.bits.fetching && immobile &&
+                std::abs(int(u->pos.x)-int(j->pos.x))<=1 && std::abs(int(u->pos.y)-int(j->pos.y))<=1 &&

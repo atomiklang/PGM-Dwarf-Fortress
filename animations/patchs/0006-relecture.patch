@@ -1,0 +1,73 @@
+diff --git a/outil.h b/outil.h
+index b102dc7..9fa537e 100644
+--- a/outil.h
++++ b/outil.h
+@@ -34,15 +34,20 @@ inline pose_outil pose_pioche(float phase, float ampleur = 0.f) {
+ }
+ // Pixel source (u,v) dans la case d'origine de l'outil pour le pixel écran (dx,dy) relatif à la main.
+ // Retourne false hors de la case : rien à dessiner.
+-inline bool pixel_outil(float dx, float dy, float angle_deg, bool miroir, int &u, int &v) {
++struct rotation { float c, s; };
++inline rotation rotation_outil(float angle_deg) { const float a = angle_deg * 0.0174532925f; return {std::cos(a), std::sin(a)}; }
++inline bool pixel_outil(float dx, float dy, rotation r, bool miroir, int &u, int &v) {
+     if (miroir) dx = -dx;
+-    const float a = angle_deg * 0.0174532925f, c = std::cos(a), s = std::sin(a);
++    const float c = r.c, s = r.s;
+     const int su = int(std::lround(c * dx + s * dy + prise_u));
+     const int sv = int(std::lround(-s * dx + c * dy + prise_v));
+     if (su < 0 || su >= 32 || sv < 0 || sv >= 32) return false;
+     u = 31 - su; v = sv;   // l'image du jeu regarde à droite : on la retourne
+     return true;
+ }
++inline bool pixel_outil(float dx, float dy, float angle_deg, bool miroir, int &u, int &v) {
++    return pixel_outil(dx, dy, rotation_outil(angle_deg), miroir, u, v);
++}
+ // Rangées de item_weapons.png (colonne 0) des armes et outils vanilla ; -1 = pas de geste dessiné.
+ inline constexpr int OUTIL_HACHE = 1, OUTIL_MARTEAU = 2, OUTIL_PIOCHE = 7, RANGEES_ARMES = 22;
+ inline constexpr float AMPLEUR_HACHE = 15.f, AMPLEUR_ARME = 8.f;
+diff --git a/pgm-motion.cpp b/pgm-motion.cpp
+index 3fd7a59..4fc8e27 100644
+--- a/pgm-motion.cpp
++++ b/pgm-motion.cpp
+@@ -535,7 +535,9 @@ void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+     const auto &t = proxy.pick;
+     if (t.phase < 0.f || t.row < 0 || t.row >= pgm_motion::RANGEES_ARMES || !native_tool_loaded[t.row]) return;
+     const auto &native_pick = native_tools[t.row];
++    if (df::global::pause_state && *df::global::pause_state) return;   // corps déjà au repos : pas d'outil figé en l'air
+     const auto pose = pgm_motion::pose_pioche(t.phase, t.ampleur);
++    const auto rot = pgm_motion::rotation_outil(pose.angle_deg);
+     const int zoom = renderer->viewport_zoom_factor;
+     const float scale = tile_size(zoom)/32.f;
+     const float px = tile_pixel(proxy.target.x,renderer->origin_x,zoom);
+@@ -556,7 +558,7 @@ void draw_pick(df::renderer_2d_base *renderer, const render_proxy &proxy) {
+         for (int x=-24;x<=25;++x) {
+             SDL_Color next{};
+             int u,v;
+-            if (x<25 && pgm_motion::pixel_outil(float(x),float(y),pose.angle_deg,proxy.mirrored,u,v))
++            if (x<25 && pgm_motion::pixel_outil(float(x),float(y),rot,proxy.mirrored,u,v))
+                 next=native_pick[v*pick_width+u];
+             if (next.a<=128) next={};
+             if (next.r==color.r && next.g==color.g && next.b==color.b && next.a==color.a) continue;
+@@ -1028,6 +1030,7 @@ bool load_sdl(color_ostream &out) {
+ }
+ 
+ void reset_state() {
++    demo_row = -1; pick_mode = false;   // relecture : rien ne survit à l'arrêt
+     animation_manager = visual_animation_manager();
+     previous_coverage.clear();
+     visual_context_revision = 0;
+diff --git a/test_outil.cpp b/test_outil.cpp
+index 6c43ccc..fa2f387 100644
+--- a/test_outil.cpp
++++ b/test_outil.cpp
+@@ -27,5 +27,10 @@ int main() {
+     assert(rangee_outil("ITEM_WEAPON_FFF_INCONNUE") == -1 && rangee_outil("") == -1);       // arme de mod : rien
+     assert(OUTIL_HACHE == 1 && OUTIL_MARTEAU == 2 && OUTIL_PIOCHE == 7);
+     assert(AMPLEUR_HACHE >= 15.f && AMPLEUR_ARME > 0.f);
++    // relecture : cos/sin calculés une fois par dessin, même résultat
++    { const auto r = rotation_outil(30.f); int a1,b1,a2,b2;
++      for (int y=-20;y<=20;y+=7) for (int x=-20;x<=20;x+=5) {
++        const bool k1=pixel_outil(float(x),float(y),30.f,false,a1,b1), k2=pixel_outil(float(x),float(y),r,false,a2,b2);
++        assert(k1==k2 && (!k1 || (a1==a2 && b1==b2))); } }
+     return 0;
+ }

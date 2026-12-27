@@ -1,0 +1,6 @@
+graphics_pgm_sol_metal
+
+[OBJECT:GRAPHICS]
+
+Sol en metal PGM : plaques rivetees (remplace Metal Plate Floor). Teinte selon le metal par le jeu.
+[TILE_GRAPHICS:PGM_SOL_METAL:0:0:METAL_FLOOR]

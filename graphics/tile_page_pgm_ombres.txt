@@ -1,0 +1,8 @@
+tile_page_pgm_ombres
+
+[OBJECT:TILE_PAGE]
+
+[TILE_PAGE:PGM_OMBRES]
+	[FILE:images/pgm_ombres.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:512:448]

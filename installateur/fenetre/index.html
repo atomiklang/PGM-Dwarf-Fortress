@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="viewport" content="width=device-width">
+<title>PGM - Dwarf Fortress</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="flex h-screen flex-col bg-fond font-sans text-sable select-none">
+<header class="flex items-center gap-3 border-b border-bord bg-fond2 px-6 py-4">
+  <img src="icone.png" alt="" class="size-7" draggable="false">
+  <span id="titre" class="font-medium text-creme"></span>
+  <span id="etape" class="ml-auto text-sm text-poussiere"></span>
+</header>
+<div class="h-1 bg-bord"><div id="avance" class="h-1 bg-orange transition-[width] duration-300" style="width:0%"></div></div>
+<main id="corps" tabindex="-1" class="flex-1 overflow-y-auto px-8 py-6 outline-none"></main>
+<footer class="flex items-center justify-between gap-3 border-t border-bord px-6 py-4">
+  <div id="gauche" class="flex items-center gap-3"></div>
+  <div id="droite" class="ml-auto flex items-center gap-3"></div>
+</footer>
+<script src="textes.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

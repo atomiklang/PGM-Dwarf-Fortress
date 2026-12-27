@@ -1,0 +1,12 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..39be9ce
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,6 @@
++project(pgm-polices)
++dfhack_plugin(pgm-polices pgm-polices.cpp)
++target_include_directories(pgm-polices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++if(NOT MSVC)
++  target_compile_options(pgm-polices PRIVATE -Wno-error)
++endif()
